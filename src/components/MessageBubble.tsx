@@ -57,11 +57,15 @@ export default function MessageBubble(p: Props) {
   const emojiOnly = !msg.image_url && !msg.reply_to_id && isEmojiOnly(msg.text);
   const reactions = Object.entries(msg.reactions || {});
   const hasPhoto = Boolean(msg.image_url);
+  // Signed media URLs are attached asynchronously. image_path is the authoritative indication
+  // that a view-once photo still exists; image_url can briefly be empty while it is refreshed.
+  const hasPhotoPointer = Boolean(msg.image_path || msg.image_url);
   const hasVoice = Boolean(msg.audio_url);
   // A legacy client could set viewed_at before the object-removal step completed. If the image is
   // still present, keep it accessible instead of showing a misleading “already opened” state.
-  const viewOnceOpened = Boolean(msg.is_view_once && msg.viewed_at && !hasPhoto);
-  const viewOnceLocked = Boolean(msg.is_view_once && !msg.viewed_at && !isOwn && hasPhoto);
+  const viewOnceOpened = Boolean(msg.is_view_once && msg.viewed_at && !hasPhotoPointer);
+  const viewOnceLocked = Boolean(msg.is_view_once && !msg.viewed_at && !isOwn && hasPhotoPointer);
+  const viewOnceRecoverable = Boolean(msg.is_view_once && msg.viewed_at && !isOwn && hasPhotoPointer);
   const showMeta = !p.joinsNext || Boolean(msg.status);
   const canAct = !p.selectionMode && !p.editing && !msg.status;
 
@@ -167,7 +171,7 @@ export default function MessageBubble(p: Props) {
               <div className="flex items-center gap-1.5 py-1 text-xs opacity-80">
                 <EyeOff className="w-3.5 h-3.5" /> Photo opened · no longer available
               </div>
-            ) : viewOnceLocked ? (
+            ) : viewOnceLocked || viewOnceRecoverable ? (
               <button
                 type="button"
                 onClick={(e) => {
@@ -177,7 +181,7 @@ export default function MessageBubble(p: Props) {
                 className="flex items-center gap-2 py-2 px-1 text-sm font-medium hover:opacity-80"
               >
                 <EyeOff className="w-4 h-4 text-accent-300" />
-                Tap to view photo once
+                {viewOnceRecoverable ? 'Tap to finish viewing photo' : 'Tap to view photo once'}
               </button>
             ) : (
               hasVoice && (
@@ -188,7 +192,7 @@ export default function MessageBubble(p: Props) {
               )
             )}
 
-            {!viewOnceOpened && !viewOnceLocked && (
+            {!viewOnceOpened && !viewOnceLocked && !viewOnceRecoverable && (
               hasPhoto && (
                 <div className="relative">
                   <img

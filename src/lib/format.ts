@@ -56,7 +56,8 @@ export function isEmojiOnly(text: string): boolean {
 /** One-line preview used in the chat list and reply quotes. */
 export function previewOf(m: Message | null | undefined): string {
   if (!m) return '';
-  if (m.is_view_once) return '📷 View-once photo';
+  if (m.is_view_once && !m.viewed_at) return '📷 View-once photo';
+  if (m.is_view_once && m.viewed_at && !m.image_path && !m.image_url) return '📷 Photo opened';
   if (m.audio_path || m.audio_url) return m.text ? `🎙️ ${m.text}` : '🎙️ Voice message';
   if (m.image_path || m.image_url) return m.text ? `📷 ${m.text}` : '📷 Photo';
   return m.text;
