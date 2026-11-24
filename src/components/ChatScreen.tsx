@@ -232,9 +232,9 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
       : null;
 
   return (
-    <div className="h-[100dvh] bg-slate-950 text-slate-100 flex items-center justify-center sm:p-4">
-      <div className="w-full sm:max-w-3xl h-full sm:h-[92dvh] sm:max-h-[860px] bg-slate-900 sm:border border-slate-800 sm:rounded-2xl sm:shadow-2xl flex flex-col overflow-hidden relative">
-        <header className="px-3 sm:px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
+    <div className="h-[100dvh] text-slate-100 flex items-center justify-center sm:p-4">
+      <div className="app-surface w-full sm:max-w-3xl h-full sm:h-[92dvh] sm:max-h-[860px] bg-slate-900/95 sm:border border-slate-700/60 sm:rounded-[1.75rem] flex flex-col overflow-hidden relative">
+        <header className="px-3 sm:px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] bg-slate-900/90 backdrop-blur border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -246,7 +246,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
             </button>
             <Avatar name={partnerName} online={chat.partnerOnline} />
             <div className="min-w-0">
-              <h1 className="font-semibold text-base truncate">@{partnerName}</h1>
+              <h1 className="font-bold tracking-tight text-base truncate">@{partnerName}</h1>
               <p className={`text-xs ${status.color}`} aria-live="polite">
                 {status.text}
               </p>

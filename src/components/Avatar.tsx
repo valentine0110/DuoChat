@@ -28,7 +28,7 @@ export default function Avatar({ name, size = 'md', online }: Props) {
   return (
     <div className="relative shrink-0">
       <div
-        className={`${SIZES[size]} ${colorFor(name)} rounded-full flex items-center justify-center font-semibold text-white uppercase select-none`}
+        className={`${SIZES[size]} ${colorFor(name)} rounded-2xl flex items-center justify-center font-semibold text-white uppercase select-none shadow-lg shadow-black/20 ring-1 ring-white/20`}
         aria-hidden="true"
       >
         {name.charAt(0) || '?'}

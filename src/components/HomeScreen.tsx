@@ -86,12 +86,12 @@ export default function HomeScreen(p: Props) {
   };
 
   return (
-    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex items-start sm:items-center justify-center sm:p-4">
-      <div className="w-full sm:max-w-lg min-h-[100dvh] sm:min-h-0 bg-slate-900 sm:border border-slate-800 sm:rounded-2xl sm:shadow-2xl overflow-hidden">
-        <header className="px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] border-b border-slate-800 flex items-center gap-3">
+    <div className="min-h-[100dvh] text-slate-100 flex items-start sm:items-center justify-center sm:p-4">
+      <div className="app-surface w-full sm:max-w-lg min-h-[100dvh] sm:min-h-0 bg-slate-900/95 sm:border border-slate-700/60 sm:rounded-[1.75rem] overflow-hidden">
+        <header className="px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] border-b border-slate-800/80 bg-slate-900/70 flex items-center gap-3">
           <Avatar name={me.username} size="lg" />
           <div className="min-w-0 flex-1">
-            <h1 className="text-base font-semibold truncate">@{me.username}</h1>
+            <h1 className="text-lg font-bold tracking-tight truncate">@{me.username}</h1>
             <button
               type="button"
               onClick={copyCode}
@@ -117,13 +117,13 @@ export default function HomeScreen(p: Props) {
             type="button"
             onClick={p.onOpenSettings}
             aria-label="Settings"
-            className="p-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 shadow-sm transition"
           >
             <SettingsIcon className="w-4 h-4" />
           </button>
         </header>
 
-        <div className="p-5 space-y-6">
+        <div className="p-5 sm:p-6 space-y-7">
           <section className="space-y-2" aria-label="Chats">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-medium text-slate-400 uppercase tracking-wider">Chats</h2>
@@ -157,7 +157,7 @@ export default function HomeScreen(p: Props) {
                       <button
                         type="button"
                         onClick={() => p.onOpen(c)}
-                        className="w-full flex items-center gap-3 p-3 rounded-xl bg-slate-800/50 hover:bg-slate-800 border border-slate-800 text-left transition-colors"
+                        className="w-full flex items-center gap-3 p-3.5 rounded-2xl bg-slate-800/45 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-left transition-all hover:-translate-y-px"
                       >
                         <Avatar name={name} size="lg" />
                         <div className="min-w-0 flex-1">

@@ -177,7 +177,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice);
 
   return (
-    <footer className="px-3 pt-3 sm:px-4 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-800">
+    <footer className="px-3 pt-3 sm:px-4 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/95 backdrop-blur border-t border-slate-800">
       {pending && (
         <div className="mb-2.5 flex items-center gap-3 p-2 rounded-xl bg-slate-800/70 border border-slate-700">
           <img src={pending.url} alt="Selected photo preview" className="w-14 h-14 rounded-lg object-cover" />
@@ -256,7 +256,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           onClick={() => fileRef.current?.click()}
           aria-label="Send a photo"
           title="Send a photo"
-          className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+          className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"
         >
           <ImagePlus className="w-5 h-5" />
         </button>
@@ -290,14 +290,14 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           placeholder={pending || voice ? 'Add a caption…' : placeholder}
           aria-label="Message"
           enterKeyHint={touchKeyboard ? 'enter' : 'send'}
-          className="flex-1 min-w-0 resize-none px-4 py-2.5 rounded-2xl bg-slate-800 border border-slate-700 text-base sm:text-sm leading-6 focus:outline-none focus:ring-2 focus:ring-accent-500 max-h-36"
+          className="flex-1 min-w-0 resize-none px-4 py-2.5 rounded-2xl bg-slate-950/45 border border-slate-700 text-base sm:text-sm leading-6 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-accent-500 focus:border-transparent max-h-36 transition"
         />
 
         <button
           type="submit"
           disabled={!canSend}
           aria-label="Send"
-          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-xl bg-accent-600 hover:bg-accent-500 disabled:opacity-40 text-white text-sm font-medium transition-colors"
+          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-xl bg-gradient-to-br from-accent-500 to-accent-700 hover:brightness-110 disabled:opacity-40 text-white text-sm font-semibold shadow-md shadow-accent-950/50 transition"
         >
           <Send className="w-4 h-4" />
           <span className="hidden sm:inline">Send</span>

@@ -95,7 +95,7 @@ export default function SettingsSheet({ me, settings, onChange, onSignOut, onClo
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
       onClick={onClose}
       role="presentation"
     >
@@ -104,7 +104,7 @@ export default function SettingsSheet({ me, settings, onChange, onSignOut, onClo
         aria-modal="true"
         aria-label="Settings"
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-sm bg-slate-900 border border-slate-700 rounded-t-2xl sm:rounded-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5 animate-sheet"
+        className="w-full sm:max-w-sm bg-slate-900 border border-slate-700/80 rounded-t-[1.75rem] sm:rounded-[1.75rem] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5 shadow-2xl animate-sheet"
       >
         <div className="flex items-center justify-between">
           <div>
