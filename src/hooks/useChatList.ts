@@ -79,13 +79,7 @@ export function useChatList(
 
     // Anything sent to us while we were away has now reached this device
     if (list.length) {
-      void sb
-        .from('messages')
-        .update({ delivered_at: new Date().toISOString() })
-        .in('conversation_id', list.map((c) => c.id))
-        .neq('sender_id', me.id)
-        .is('delivered_at', null)
-        .then(() => undefined); // supabase-js only sends a query once it is awaited or .then() is called
+      void sb.rpc('mark_messages_delivered', { target_conversation_ids: list.map((c) => c.id) });
     }
   }, [sb, me]);
 
@@ -162,12 +156,7 @@ export function useChatList(
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter }, (payload) => {
         const msg = payload.new as Message;
         if (msg.sender_id !== me.id) {
-          void sb
-            .from('messages')
-            .update({ delivered_at: new Date().toISOString() })
-            .eq('id', msg.id)
-            .is('delivered_at', null)
-            .then(() => undefined);
+          void sb.rpc('mark_messages_delivered', { target_conversation_ids: [msg.conversation_id] });
           const chat = chatsRef.current.find((c) => c.id === msg.conversation_id);
           onIncomingRef.current(msg, chat?.partner?.username ?? 'your friend');
         }

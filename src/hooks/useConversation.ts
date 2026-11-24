@@ -471,7 +471,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
       const localOnly = new Set(targets.filter((m) => m.status).map((m) => m.id));
       const remote = ids.filter((id) => !localOnly.has(id));
       if (remote.length) {
-        const { error: delErr } = await sb.from('messages').delete().in('id', remote);
+        const { error: delErr } = await sb.rpc('delete_chat_messages', { target_ids: remote });
         if (delErr) {
           setError(delErr.message);
           return false;
@@ -492,9 +492,8 @@ export function useConversation(conversation: Conversation, me: Profile) {
     const { data: withImages } = await sb
       .from('messages')
       .select('image_path,audio_path')
-      .eq('conversation_id', convId)
-      .not('image_path', 'is', null);
-    const { error: clearErr } = await sb.from('messages').delete().eq('conversation_id', convId);
+      .eq('conversation_id', convId);
+    const { error: clearErr } = await sb.rpc('clear_conversation_messages', { target_conversation_id: convId });
     if (clearErr) {
       setError(clearErr.message);
       return false;
@@ -523,19 +522,18 @@ export function useConversation(conversation: Conversation, me: Profile) {
         setError('Could not load the photo. Check your connection and try again.');
         return null;
       }
-      const { data: viewedAt, error: claimErr } = await sb.rpc('claim_view_once', { target_id: msg.id });
+      const { data: claimed, error: claimErr } = await sb.rpc('claim_view_once', { target_id: msg.id });
       if (claimErr) {
         setError(claimErr.message);
         return null;
       }
-      if (!viewedAt) {
+      if (!claimed) {
         setError('This photo was already opened.');
         return null;
       }
       void removeImages([path]);
-      setMessages((prev) =>
-        prev.map((m) => (m.id === msg.id ? { ...m, viewed_at: viewedAt, image_url: null, image_path: null } : m))
-      );
+      const viewedAt = new Date().toISOString();
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, viewed_at: viewedAt, image_url: null, image_path: null } : m)));
       return URL.createObjectURL(blob);
     },
     [sb]

@@ -171,13 +171,26 @@ export default function App() {
   const startConversationWith = async (target: Profile) => {
     if (!supabase || !me) return;
     const [u1, u2] = [me.id, target.id].sort();
-    const { data, error } = await supabase
+    const pairKey = `${u1}_${u2}`;
+    const { data: created, error: insertError } = await supabase
       .from('conversations')
-      .upsert({ user1_id: u1, user2_id: u2, pair_key: `${u1}_${u2}` }, { onConflict: 'pair_key' })
+      .insert({ user1_id: u1, user2_id: u2, pair_key: pairKey })
       .select()
-      .single();
-    if (error) {
-      showToast(error.message);
+      .maybeSingle();
+    let data = created;
+    if (insertError?.code === '23505') {
+      const { data: existing, error: findError } = await supabase
+        .from('conversations')
+        .select()
+        .eq('pair_key', pairKey)
+        .single();
+      if (findError) {
+        showToast(findError.message);
+        return;
+      }
+      data = existing;
+    } else if (insertError) {
+      showToast(insertError.message);
       return;
     }
     openChat({ ...(data as Conversation), partner: target });

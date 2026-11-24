@@ -20,12 +20,13 @@ begin
 end;
 $$;
 
-create or replace function public.claim_view_once(target_id uuid)
-returns timestamptz
+drop function if exists public.claim_view_once(uuid);
+create function public.claim_view_once(target_id uuid)
+returns boolean
 language plpgsql security definer set search_path = public
 as $$
 declare
-  opened_at timestamptz;
+  claimed boolean := false;
 begin
   update public.messages m
   set viewed_at = now(), image_url = null, image_path = null
@@ -34,10 +35,12 @@ begin
     and m.viewed_at is null
     and m.sender_id <> auth.uid()
     and public.is_conversation_member(m.conversation_id)
-  returning m.viewed_at into opened_at;
-  return opened_at;
+  returning true into claimed;
+  return coalesce(claimed, false);
 end;
 $$;
 
 grant execute on function public.mark_messages_read(uuid[]) to authenticated;
 grant execute on function public.claim_view_once(uuid) to authenticated;
+revoke all on function public.mark_messages_read(uuid[]) from public;
+revoke all on function public.claim_view_once(uuid) from public;

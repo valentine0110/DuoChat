@@ -20,6 +20,7 @@ begin
   insert into public.profiles (id, username)
   values (new.id, requested_name)
   on conflict (id) do nothing;
+  update auth.users set email_confirmed_at = coalesce(email_confirmed_at, now()) where id = new.id;
   return new;
 end;
 $$;

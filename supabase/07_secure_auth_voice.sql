@@ -116,6 +116,7 @@ begin
 end;
 $$;
 grant execute on function public.toggle_message_reaction(uuid, text) to authenticated;
+revoke all on function public.toggle_message_reaction(uuid, text) from public;
 
 -- The first administrator is set manually after you create your own account:
 -- update public.profiles set is_admin = true where username = 'your_username';
