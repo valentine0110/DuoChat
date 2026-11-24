@@ -236,11 +236,8 @@ export function useConversation(conversation: Conversation, me: Profile) {
         .map((m) => m.id);
       if (ids.length === 0) return;
       ids.forEach((id) => markingRef.current.add(id));
-      const now = new Date().toISOString();
       void sb
-        .from('messages')
-        .update({ delivered_at: now, read_at: now })
-        .in('id', ids)
+        .rpc('mark_messages_read', { target_ids: ids })
         .then(({ error: markErr }) => {
           if (markErr) ids.forEach((id) => markingRef.current.delete(id));
         });
@@ -526,18 +523,12 @@ export function useConversation(conversation: Conversation, me: Profile) {
         setError('Could not load the photo. Check your connection and try again.');
         return null;
       }
-      const viewedAt = new Date().toISOString();
-      const { data, error: claimErr } = await sb
-        .from('messages')
-        .update({ viewed_at: viewedAt, image_url: null, image_path: null })
-        .eq('id', msg.id)
-        .is('viewed_at', null)
-        .select('id');
+      const { data: viewedAt, error: claimErr } = await sb.rpc('claim_view_once', { target_id: msg.id });
       if (claimErr) {
         setError(claimErr.message);
         return null;
       }
-      if (!data || data.length === 0) {
+      if (!viewedAt) {
         setError('This photo was already opened.');
         return null;
       }

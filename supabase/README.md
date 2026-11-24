@@ -14,6 +14,7 @@
    8. `08_migrate_existing_accounts.sql` — gives every existing username-only account a login; its first password is the username
    9. `09_repair_auth_users.sql` — run if Auth shows “Database error finding user” after the legacy-account migration
    10. `10_confirm_username_accounts.sql` — activates accounts made while email confirmation was enabled (run it after creating any account that shows “not activated yet”)
+   11. `11_fix_receipts_and_view_once.sql` — restores secure read receipts and view-once photos
 5. Create your own account in DuoChat, then make it the admin in the SQL editor:
    ```sql
    update public.profiles set is_admin = true where username = 'your_username';
