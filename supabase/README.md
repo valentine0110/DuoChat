@@ -16,6 +16,7 @@
    10. `10_confirm_username_accounts.sql` — activates accounts made while email confirmation was enabled (run it after creating any account that shows “not activated yet”)
    11. `11_fix_receipts_and_view_once.sql` — restores secure read receipts and view-once photos
    12. `12_security_and_chat_reliability.sql` — completes secure delivery ticks, view-once photos, deletion, and pending-chat protection
+   13. `13_recover_stuck_view_once_photos.sql` — restores any photo incorrectly marked opened while its file is still present
 5. Create your own account in DuoChat, then make it the admin in the SQL editor:
    ```sql
    update public.profiles set is_admin = true where username = 'your_username';

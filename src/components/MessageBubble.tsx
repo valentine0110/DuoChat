@@ -58,7 +58,9 @@ export default function MessageBubble(p: Props) {
   const reactions = Object.entries(msg.reactions || {});
   const hasPhoto = Boolean(msg.image_url);
   const hasVoice = Boolean(msg.audio_url);
-  const viewOnceOpened = Boolean(msg.is_view_once && msg.viewed_at);
+  // A legacy client could set viewed_at before the object-removal step completed. If the image is
+  // still present, keep it accessible instead of showing a misleading “already opened” state.
+  const viewOnceOpened = Boolean(msg.is_view_once && msg.viewed_at && !hasPhoto);
   const viewOnceLocked = Boolean(msg.is_view_once && !msg.viewed_at && !isOwn && hasPhoto);
   const showMeta = !p.joinsNext || Boolean(msg.status);
   const canAct = !p.selectionMode && !p.editing && !msg.status;
