@@ -538,6 +538,24 @@ export function useConversation(conversation: Conversation, me: Profile) {
     [sb]
   );
 
+  /** Permanently consumes a view-once photo after its lightbox is closed. */
+  const finishViewOnce = useCallback(
+    async (msg: Message): Promise<void> => {
+      if (!sb || !msg.image_path) return;
+      const { data: path, error: finishErr } = await sb.rpc('finish_view_once', { target_id: msg.id });
+      if (finishErr) {
+        setError(finishErr.message);
+        return;
+      }
+      if (!path) return;
+      void removeImages([path]);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, image_url: null, image_path: null } : m))
+      );
+    },
+    [sb]
+  );
+
   const clearError = useCallback(() => setError(null), []);
 
   return {
@@ -560,5 +578,6 @@ export function useConversation(conversation: Conversation, me: Profile) {
     deleteMessages,
     clearAll,
     openViewOnce,
+    finishViewOnce,
   };
 }

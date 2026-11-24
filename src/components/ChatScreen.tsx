@@ -34,6 +34,7 @@ type Confirm = { kind: 'clear' } | { kind: 'selected' } | { kind: 'single'; id: 
 interface LightboxState {
   url: string;
   viewOnce: boolean;
+  message?: Message;
 }
 
 export default function ChatScreen({ me, conversation, onBack, onOpenSettings, showToast }: Props) {
@@ -144,10 +145,10 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
     if (msg.is_view_once && msg.sender_id !== me.id) {
       if (!msg.viewed_at) {
         const url = await chat.openViewOnce(msg);
-        if (url) setLightbox({ url, viewOnce: true });
+        if (url) setLightbox({ url, viewOnce: true, message: msg });
         return;
       }
-      setLightbox({ url: msg.image_url, viewOnce: true });
+      setLightbox({ url: msg.image_url, viewOnce: true, message: msg });
       return;
     }
     setLightbox({ url: msg.image_url, viewOnce: false });
@@ -156,6 +157,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
   const closeLightbox = () => {
     setLightbox((current) => {
       if (current?.viewOnce) URL.revokeObjectURL(current.url);
+      if (current?.viewOnce && current.message) void chat.finishViewOnce(current.message);
       return null;
     });
   };
