@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import { extensionFor } from '../lib/image';
+import { extensionFor, extensionForAudio } from '../lib/image';
 import { timestampOf } from '../lib/format';
 import type { Conversation, Message, Profile, ReactionMap } from '../types/chat';
 
 const PAGE_SIZE = 40;
 const IMAGE_BUCKET = 'chat-images';
+const VOICE_BUCKET = 'chat-voice';
 
 export interface OutgoingMessage {
   text: string;
   file: File | null;
+  voice: { file: File; durationMs: number } | null;
   viewOnce: boolean;
   replyTo: Message | null;
 }
@@ -18,6 +20,7 @@ export interface OutgoingMessage {
 interface OutboxEntry extends OutgoingMessage {
   /** Set once the photo is in storage, so a retry never uploads it twice. */
   uploaded?: { path: string; url: string };
+  uploadedVoice?: { path: string; url: string };
 }
 
 const byTime = (a: Message, b: Message) => timestampOf(a) - timestampOf(b) || a.id.localeCompare(b.id);
@@ -56,6 +59,23 @@ async function removeImages(paths: (string | null | undefined)[]) {
   if (clean.length === 0) return;
   const { error } = await supabase.storage.from(IMAGE_BUCKET).remove(clean);
   if (error) console.warn('Could not remove image files from storage:', error.message);
+}
+
+async function removeVoice(paths: (string | null | undefined)[]) {
+  if (!supabase) return;
+  const clean = paths.filter((p): p is string => Boolean(p));
+  if (clean.length) await supabase.storage.from(VOICE_BUCKET).remove(clean);
+}
+
+async function signedUrl(bucket: string, path: string | null | undefined): Promise<string | null> {
+  if (!supabase || !path) return null;
+  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 60 * 60);
+  return error ? null : data.signedUrl;
+}
+
+async function hydrateMedia(msg: Message): Promise<Message> {
+  const [imageUrl, audioUrl] = await Promise.all([signedUrl(IMAGE_BUCKET, msg.image_path), signedUrl(VOICE_BUCKET, msg.audio_path)]);
+  return { ...msg, image_url: imageUrl ?? msg.image_url, audio_url: audioUrl ?? msg.audio_url };
 }
 
 export function useConversation(conversation: Conversation, me: Profile) {
@@ -112,7 +132,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
         setLoading(false);
         return;
       }
-      const rows = ((data ?? []) as Message[]).slice().reverse();
+      const rows = await Promise.all(((data ?? []) as Message[]).slice().reverse().map(hydrateMedia));
       const full = rows.length === PAGE_SIZE;
       if (initial || !full) setHasMore(full);
       setMessages((prev) => mergeLatest(prev, rows, full));
@@ -131,7 +151,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
         (payload) => {
           const inserted = payload.new as Message;
           if (inserted.sender_id !== me.id) setPartnerTyping(false);
-          setMessages((prev) => upsertMessage(prev, inserted));
+          void hydrateMedia(inserted).then((message) => setMessages((prev) => upsertMessage(prev, message)));
         }
       )
       .on(
@@ -139,7 +159,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
         { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
         (payload) => {
           const updated = payload.new as Message;
-          setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+          void hydrateMedia(updated).then((message) => setMessages((prev) => prev.map((m) => (m.id === message.id ? message : m))));
         }
       )
       // Realtime cannot filter DELETE events, so listen to all of them and match by id.
@@ -251,7 +271,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     if (olderErr) {
       setError(olderErr.message);
     } else {
-      const rows = ((data ?? []) as Message[]).slice().reverse();
+      const rows = await Promise.all(((data ?? []) as Message[]).slice().reverse().map(hydrateMedia));
       setHasMore(rows.length === PAGE_SIZE);
       setMessages((prev) => {
         const known = new Set(prev.map((m) => m.id));
@@ -304,6 +324,9 @@ export function useConversation(conversation: Conversation, me: Profile) {
             text: entry.text,
             image_url: entry.uploaded?.url ?? previews.current.get(id) ?? null,
             image_path: entry.uploaded?.path ?? null,
+            audio_url: entry.uploadedVoice?.url ?? null,
+            audio_path: entry.uploadedVoice?.path ?? null,
+            audio_duration_ms: entry.voice?.durationMs ?? null,
             reactions: {},
             is_edited: false,
             edited_at: null,
@@ -331,8 +354,14 @@ export function useConversation(conversation: Conversation, me: Profile) {
           if (uploadErr) throw new Error(`Image upload failed: ${uploadErr.message}`);
           entry.uploaded = {
             path,
-            url: sb.storage.from(IMAGE_BUCKET).getPublicUrl(path).data.publicUrl,
+            url: (await signedUrl(IMAGE_BUCKET, path)) ?? '',
           };
+        }
+        if (entry.voice && !entry.uploadedVoice) {
+          const path = `${convId}/${crypto.randomUUID()}.${extensionForAudio(entry.voice.file.type)}`;
+          const { error: uploadErr } = await sb.storage.from(VOICE_BUCKET).upload(path, entry.voice.file, { contentType: entry.voice.file.type, cacheControl: '31536000', upsert: false });
+          if (uploadErr) throw new Error(`Voice upload failed: ${uploadErr.message}`);
+          entry.uploadedVoice = { path, url: (await signedUrl(VOICE_BUCKET, path)) ?? '' };
         }
 
         const { data, error: insertErr } = await sb
@@ -343,8 +372,11 @@ export function useConversation(conversation: Conversation, me: Profile) {
             sender_id: me.id,
             sender_name: me.username,
             text: entry.text,
-            image_url: entry.uploaded?.url ?? null,
+            image_url: null,
             image_path: entry.uploaded?.path ?? null,
+            audio_url: null,
+            audio_path: entry.uploadedVoice?.path ?? null,
+            audio_duration_ms: entry.voice?.durationMs ?? null,
             reactions: {},
             is_edited: false,
             reply_to_id: optimistic.reply_to_id ?? null,
@@ -358,7 +390,10 @@ export function useConversation(conversation: Conversation, me: Profile) {
         // 23505 = this id already exists, i.e. an earlier attempt actually went through
         if (insertErr && insertErr.code !== '23505') throw new Error(insertErr.message);
 
-        if (data) setMessages((prev) => upsertMessage(prev, data as Message));
+        if (data) {
+          const hydrated = await hydrateMedia(data as Message);
+          setMessages((prev) => upsertMessage(prev, hydrated));
+        }
         else setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status: undefined } : m)));
         finish(id);
       } catch (e) {
@@ -381,6 +416,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     const entry = outbox.current.get(id);
     setMessages((prev) => prev.filter((m) => m.id !== id));
     if (entry?.uploaded) void removeImages([entry.uploaded.path]);
+    if (entry?.uploadedVoice) void removeVoice([entry.uploadedVoice.path]);
     finish(id);
   }, []);
 
@@ -397,7 +433,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
       else delete next[emoji];
 
       setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, reactions: next } : m)));
-      const { error: reactErr } = await sb.from('messages').update({ reactions: next }).eq('id', msgId);
+      const { error: reactErr } = await sb.rpc('toggle_message_reaction', { target_message_id: msgId, target_emoji: emoji });
       if (reactErr) {
         setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, reactions: before } : m)));
         setError(reactErr.message);
@@ -447,6 +483,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
       localOnly.forEach((id) => finish(id));
       setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
       await removeImages(targets.map((m) => m.image_path));
+      await removeVoice(targets.map((m) => m.audio_path));
       return true;
     },
     [sb]
@@ -457,7 +494,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     // Look photos up on the server: older pages that aren't loaded still need cleaning up
     const { data: withImages } = await sb
       .from('messages')
-      .select('image_path')
+      .select('image_path,audio_path')
       .eq('conversation_id', convId)
       .not('image_path', 'is', null);
     const { error: clearErr } = await sb.from('messages').delete().eq('conversation_id', convId);
@@ -468,6 +505,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     setMessages([]);
     setHasMore(false);
     await removeImages((withImages ?? []).map((r: { image_path: string | null }) => r.image_path));
+    await removeVoice((withImages ?? []).map((r: { audio_path: string | null }) => r.audio_path));
     return true;
   }, [sb, convId]);
 

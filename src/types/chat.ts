@@ -8,6 +8,7 @@ export interface Profile {
   username: string;
   friend_code: string;
   created_at: string;
+  is_admin?: boolean;
 }
 
 export interface Conversation {
@@ -27,6 +28,9 @@ export interface Message {
   text: string;
   image_url: string | null;
   image_path: string | null;
+  audio_url?: string | null;
+  audio_path?: string | null;
+  audio_duration_ms?: number | null;
   reactions: ReactionMap;
   is_edited: boolean;
   edited_at: string | null;

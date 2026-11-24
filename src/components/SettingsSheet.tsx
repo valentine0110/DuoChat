@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Bell, BellOff, LogOut, Volume2, VolumeX, X } from 'lucide-react';
 import { ACCENTS } from '../hooks/useSettings';
 import { askNotificationPermission, notificationsSupported, playPing } from '../lib/notify';
+import { supabase } from '../lib/supabase';
 import type { Profile, Settings } from '../types/chat';
 
 interface Props {
@@ -56,6 +57,9 @@ function Row({
 }
 
 export default function SettingsSheet({ me, settings, onChange, onSignOut, onClose, showToast }: Props) {
+  const [resetUsername, setResetUsername] = useState('');
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetting, setResetting] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -78,6 +82,15 @@ export default function SettingsSheet({ me, settings, onChange, onSignOut, onClo
     } else {
       showToast('Notifications are blocked in your browser settings');
     }
+  };
+
+  const performReset = async () => {
+    if (!supabase || !resetUsername.trim() || resetPassword.length < 6) return;
+    setResetting(true);
+    const { error } = await supabase.functions.invoke('admin-reset-password', { body: { username: resetUsername.trim(), password: resetPassword } });
+    setResetting(false);
+    if (error) showToast(error.message || 'Could not reset password');
+    else { setResetUsername(''); setResetPassword(''); showToast('Password reset'); }
   };
 
   return (
@@ -157,6 +170,18 @@ export default function SettingsSheet({ me, settings, onChange, onSignOut, onClo
           Tip: choose “Install app” or “Add to Home Screen” in your browser menu to use DuoChat like a normal app.
           Notifications only arrive while the app is open or running in the background.
         </p>
+
+        {me.is_admin && (
+          <section className="space-y-2 rounded-xl border border-amber-800/60 bg-amber-950/20 p-3">
+            <div>
+              <h3 className="text-sm font-medium text-amber-100">Admin password reset</h3>
+              <p className="text-xs text-amber-200/70">Set a new password for any DuoChat username.</p>
+            </div>
+            <input value={resetUsername} onChange={(e) => setResetUsername(e.target.value)} placeholder="Username" className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:ring-1 focus:ring-accent-400" />
+            <input value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} type="password" minLength={6} placeholder="New password (6+ characters)" className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:ring-1 focus:ring-accent-400" />
+            <button type="button" disabled={resetting || !resetUsername.trim() || resetPassword.length < 6} onClick={() => void performReset()} className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-sm font-medium text-white">{resetting ? 'Resetting…' : 'Reset password'}</button>
+          </section>
+        )}
 
         <button
           type="button"

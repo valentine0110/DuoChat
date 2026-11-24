@@ -1,9 +1,10 @@
 # DuoChat — private 2-person chat (React + TypeScript + Supabase)
 
 ## Features
-- **Chats**: real-time messages, reply to a message (tap the quote to jump to the original), emoji reactions
+- **Password accounts**: each username has a real Supabase Auth password; an explicitly designated site admin can reset it
+- **Chats**: real-time messages, reply to a message (tap the quote to jump to the original), any-Unicode-emoji reactions
   (double-click / double-tap a message for ❤️), edit, delete, multi-select delete, clear chat
-- **Photos**: send from the button, paste, or drag & drop; big photos are resized in the browser;
+- **Photos & voice**: send photos from the button, paste, or drag & drop; record and preview voice messages; big photos are resized in the browser;
   tap to view full size; **view-once** photos (hidden until tapped, destroyed after viewing)
 - **Presence**: online status and a typing indicator
 - **Receipts**: ✓ sent · ✓✓ delivered (as soon as it reaches their device) · blue ✓✓ read (only while their tab is visible)
@@ -47,7 +48,6 @@ supabase/                       numbered SQL setup scripts
 ```
 
 ## Important security note
-This is still a username-only app: there are no passwords and no Supabase Auth, and the database policies let anyone
-with the site's anon key read and write everything. That's fine for you and a friend, but anyone who finds the site could
-sign in as either of you. See `supabase/README.md`.
+Run `07_secure_auth_voice.sql`, then `08_migrate_existing_accounts.sql`, and follow `supabase/README.md` before deploying.
+The migration preserves existing chats and makes each existing username its first password.
 # DuoChat

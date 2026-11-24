@@ -10,11 +10,11 @@ import { useSettings } from './hooks/useSettings';
 import { useToast } from './hooks/useToast';
 import { previewOf } from './lib/format';
 import { playPing, setAppBadge, showNotification } from './lib/notify';
-import { USERNAME_HELP, USERNAME_RULE, escapeLike } from './lib/query';
+import { usernameEmail } from './lib/auth';
+import { USERNAME_HELP, USERNAME_RULE } from './lib/query';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { Conversation, Message, Profile } from './types/chat';
 
-const PROFILE_KEY = 'duochat_profile_id';
 const LAST_CHAT_KEY = 'duochat_last_chat';
 
 const store = {
@@ -46,7 +46,7 @@ export default function App() {
   const [settings, updateSettings] = useSettings();
 
   const [me, setMe] = useState<Profile | null>(null);
-  const [restoring, setRestoring] = useState(() => Boolean(store.get(PROFILE_KEY)));
+  const [restoring, setRestoring] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [active, setActive] = useState<Conversation | null>(null);
@@ -77,22 +77,21 @@ export default function App() {
 
   const chatList = useChatList(me, handleIncoming);
 
-  // Restore the saved session
+  // Supabase owns the session: a username in localStorage is never enough to sign someone in.
   useEffect(() => {
-    if (!supabase) return;
-    const savedId = store.get(PROFILE_KEY);
-    if (!savedId) return;
-    supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', savedId)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (data) setMe(data as Profile);
-        else if (error) setAuthError('Could not reach the server. Check your connection and reload.');
-        else store.remove(PROFILE_KEY); // that account no longer exists
-        setRestoring(false);
-      });
+    const sb = supabase;
+    if (!sb) return;
+    let alive = true;
+    const load = async (id: string | undefined) => {
+      if (!id) { if (alive) setMe(null); return; }
+      const { data, error } = await sb.from('profiles').select('*').eq('id', id).maybeSingle();
+      if (!alive) return;
+      if (data) setMe(data as Profile);
+      else setAuthError(error?.message ?? 'Your account profile is not ready. Please try again.');
+    };
+    void sb.auth.getSession().then(({ data }) => load(data.session?.user.id).finally(() => alive && setRestoring(false)));
+    const { data: listener } = sb.auth.onAuthStateChange((_event, session) => { void load(session?.user.id); });
+    return () => { alive = false; listener.subscription.unsubscribe(); };
   }, []);
 
   // Reopen the chat that was open last time
@@ -118,53 +117,29 @@ export default function App() {
     wasActive.current = Boolean(active);
   }, [active, chatList]);
 
-  const handleLogin = async (rawName: string) => {
+  const handleLogin = async (rawName: string, password: string, create: boolean) => {
     if (!supabase) return;
     const name = rawName.trim();
     setAuthLoading(true);
     setAuthError(null);
 
-    const { data: existing, error: lookupErr } = await supabase
-      .from('profiles')
-      .select('*')
-      .ilike('username', escapeLike(name))
-      .limit(1)
-      .maybeSingle();
-    if (lookupErr) {
-      setAuthError(lookupErr.message);
+    if (create && !USERNAME_RULE.test(name)) { setAuthError(USERNAME_HELP); setAuthLoading(false); return; }
+    if (create && password.length < 6) { setAuthError('Choose a password with at least 6 characters.'); setAuthLoading(false); return; }
+    const email = usernameEmail(name);
+    const result = create
+      ? await supabase.auth.signUp({ email, password, options: { data: { username: name } } })
+      : await supabase.auth.signInWithPassword({ email, password });
+    if (result.error) {
+      setAuthError(create && /already registered/i.test(result.error.message) ? 'That username is already taken. Try signing in instead.' : result.error.message);
       setAuthLoading(false);
       return;
     }
-
-    let profile = existing as Profile | null;
-    if (!profile) {
-      if (!USERNAME_RULE.test(name)) {
-        setAuthError(USERNAME_HELP);
-        setAuthLoading(false);
-        return;
-      }
-      const { data: created, error: createErr } = await supabase
-        .from('profiles')
-        .insert({ username: name })
-        .select()
-        .single();
-      if (createErr) {
-        setAuthError(
-          createErr.code === '23505' ? 'That username was just taken. Try again to sign in.' : createErr.message
-        );
-        setAuthLoading(false);
-        return;
-      }
-      profile = created as Profile;
-    }
-
-    store.set(PROFILE_KEY, profile.id);
-    setMe(profile);
+    if (create && !result.data.session) setAuthError('Account created. Ask the site admin to disable email confirmation for username-only accounts, then sign in.');
     setAuthLoading(false);
   };
 
   const handleSignOut = () => {
-    store.remove(PROFILE_KEY);
+    void supabase?.auth.signOut();
     store.remove(LAST_CHAT_KEY);
     autoOpenRef.current = true;
     setShowSettings(false);
@@ -229,7 +204,7 @@ export default function App() {
 
   let screen: React.ReactNode;
   if (!me) {
-    screen = <LoginScreen loading={authLoading} error={authError} onSubmit={(n) => void handleLogin(n)} />;
+    screen = <LoginScreen loading={authLoading} error={authError} onSubmit={(n, pw, create) => void handleLogin(n, pw, create)} />;
   } else if (active) {
     screen = (
       <ChatScreen

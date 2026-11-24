@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   EyeOff,
+  Mic,
   Pencil,
   Reply,
   RotateCw,
@@ -14,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import Linkified from './Linkified';
+import EmojiPicker from './EmojiPicker';
 import { formatTime, isEmojiOnly } from '../lib/format';
 import type { Message } from '../types/chat';
 
@@ -55,6 +57,7 @@ export default function MessageBubble(p: Props) {
   const emojiOnly = !msg.image_url && !msg.reply_to_id && isEmojiOnly(msg.text);
   const reactions = Object.entries(msg.reactions || {});
   const hasPhoto = Boolean(msg.image_url);
+  const hasVoice = Boolean(msg.audio_url);
   const viewOnceOpened = Boolean(msg.is_view_once && msg.viewed_at);
   const viewOnceLocked = Boolean(msg.is_view_once && !msg.viewed_at && !isOwn && hasPhoto);
   const showMeta = !p.joinsNext || Boolean(msg.status);
@@ -101,17 +104,7 @@ export default function MessageBubble(p: Props) {
             >
               <div className="flex items-center gap-0.5 bg-slate-800 border border-slate-700 rounded-full px-1.5 py-0.5 shadow-xl animate-pop">
                 {p.pickerOpen ? (
-                  QUICK_EMOJIS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => p.onReact(msg.id, emoji)}
-                      aria-label={`React ${emoji}`}
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-lg hover:scale-125 transition-transform"
-                    >
-                      {emoji}
-                    </button>
-                  ))
+                  <EmojiPicker onSelect={(emoji) => p.onReact(msg.id, emoji)} />
                 ) : (
                   <>
                     <ToolButton label="React" onClick={() => p.onTogglePicker(msg.id)}>
@@ -185,6 +178,15 @@ export default function MessageBubble(p: Props) {
                 Tap to view photo once
               </button>
             ) : (
+              hasVoice && (
+                <div className={msg.text || p.editing ? 'mb-2' : ''}>
+                  <div className="flex items-center gap-2 text-xs opacity-80 mb-1"><Mic className="w-3.5 h-3.5" /> Voice message {msg.audio_duration_ms ? `· ${(msg.audio_duration_ms / 1000).toFixed(1)}s` : ''}</div>
+                  <audio controls preload="metadata" src={msg.audio_url!} className="h-9 max-w-full" />
+                </div>
+              )
+            )}
+
+            {!viewOnceOpened && !viewOnceLocked && (
               hasPhoto && (
                 <div className="relative">
                   <img

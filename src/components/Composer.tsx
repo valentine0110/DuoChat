@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { EyeOff, ImagePlus, Reply, Send, X } from 'lucide-react';
+import { EyeOff, ImagePlus, Mic, Reply, Send, Square, X } from 'lucide-react';
 import { ALLOWED_IMAGE_TYPES, prepareImage, validateImage } from '../lib/image';
 import { previewOf } from '../lib/format';
 import type { OutgoingMessage } from '../hooks/useConversation';
@@ -19,13 +19,24 @@ interface PendingImage {
   url: string;
 }
 
+interface PendingVoice {
+  file: File;
+  url: string;
+  durationMs: number;
+}
+
 export default function Composer({ placeholder, replyTo, onCancelReply, onSend, onTyping, onError }: Props) {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<PendingImage | null>(null);
+  const [voice, setVoice] = useState<PendingVoice | null>(null);
+  const [recording, setRecording] = useState(false);
   const [viewOnce, setViewOnce] = useState(false);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const pendingUrlRef = useRef<string | null>(null);
+  const voiceUrlRef = useRef<string | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStartedAt = useRef(0);
 
   // On phones Enter should add a new line (the Send button sends); on computers Enter sends.
   const touchKeyboard = useMemo(() => window.matchMedia?.('(pointer: coarse)').matches ?? false, []);
@@ -44,9 +55,12 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   useEffect(() => {
     pendingUrlRef.current = pending?.url ?? null;
   }, [pending]);
+  useEffect(() => { voiceUrlRef.current = voice?.url ?? null; }, [voice]);
   useEffect(
     () => () => {
       if (pendingUrlRef.current) URL.revokeObjectURL(pendingUrlRef.current);
+      if (voiceUrlRef.current) URL.revokeObjectURL(voiceUrlRef.current);
+      recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
     },
     []
   );
@@ -58,6 +72,10 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
     });
     setViewOnce(false);
     if (fileRef.current) fileRef.current.value = '';
+  }, []);
+
+  const clearVoice = useCallback(() => {
+    setVoice((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null; });
   }, []);
 
   const attach = useCallback(
@@ -76,9 +94,44 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
         if (prev) URL.revokeObjectURL(prev.url);
         return { file: prepared, url: URL.createObjectURL(prepared) };
       });
+      clearVoice();
     },
-    [onError]
+    [clearVoice, onError]
   );
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      onError('Voice messages are not supported by this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(stream, preferred ? { mimeType: preferred } : undefined);
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (!blob.size) return;
+        if (blob.size > 10 * 1024 * 1024) { onError('Voice message is too large (max 10 MB).'); return; }
+        const file = new File([blob], `voice-${Date.now()}.webm`, { type: blob.type || 'audio/webm' });
+        clearPending();
+        setVoice((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { file, url: URL.createObjectURL(file), durationMs: Date.now() - recordingStartedAt.current }; });
+      };
+      recorderRef.current = recorder;
+      recordingStartedAt.current = Date.now();
+      recorder.start();
+      setRecording(true);
+    } catch {
+      onError('Microphone access was blocked. Allow it in your browser settings and try again.');
+    }
+  };
+
+  const stopRecording = () => {
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    setRecording(false);
+  };
 
   // Paste or drop a photo anywhere on the page
   useEffect(() => {
@@ -112,15 +165,16 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
 
   const submit = () => {
     const text = draft.trim();
-    if (!text && !pending) return;
-    onSend({ text, file: pending?.file ?? null, viewOnce: Boolean(pending && viewOnce), replyTo });
+    if (!text && !pending && !voice) return;
+    onSend({ text, file: pending?.file ?? null, voice: voice ? { file: voice.file, durationMs: voice.durationMs } : null, viewOnce: Boolean(pending && viewOnce), replyTo });
     setDraft('');
     clearPending();
+    clearVoice();
     onCancelReply();
     textRef.current?.focus();
   };
 
-  const canSend = draft.trim().length > 0 || Boolean(pending);
+  const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice);
 
   return (
     <footer className="px-3 pt-3 sm:px-4 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-800">
@@ -152,6 +206,17 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {voice && (
+        <div className="mb-2.5 flex items-center gap-3 p-2 rounded-xl bg-slate-800/70 border border-slate-700">
+          <Mic className="w-5 h-5 text-accent-300" />
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-medium text-slate-200">Voice message · {(voice.durationMs / 1000).toFixed(1)}s</p>
+            <audio controls src={voice.url} className="mt-1 h-7 max-w-full" />
+          </div>
+          <button type="button" onClick={clearVoice} aria-label="Remove voice message" className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200"><X className="w-4 h-4" /></button>
         </div>
       )}
 
@@ -195,6 +260,15 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
         >
           <ImagePlus className="w-5 h-5" />
         </button>
+        <button
+          type="button"
+          onClick={recording ? stopRecording : () => void startRecording()}
+          aria-label={recording ? 'Stop recording voice message' : 'Record a voice message'}
+          title={recording ? 'Stop recording' : 'Record a voice message'}
+          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border ${recording ? 'bg-rose-600 border-rose-500 text-white animate-pulse' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'}`}
+        >
+          {recording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
+        </button>
 
         <textarea
           ref={textRef}
@@ -213,7 +287,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
               onCancelReply();
             }
           }}
-          placeholder={pending ? 'Add a caption…' : placeholder}
+          placeholder={pending || voice ? 'Add a caption…' : placeholder}
           aria-label="Message"
           enterKeyHint={touchKeyboard ? 'enter' : 'send'}
           className="flex-1 min-w-0 resize-none px-4 py-2.5 rounded-2xl bg-slate-800 border border-slate-700 text-base sm:text-sm leading-6 focus:outline-none focus:ring-2 focus:ring-accent-500 max-h-36"

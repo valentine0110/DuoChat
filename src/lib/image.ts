@@ -13,6 +13,9 @@ const EXT_BY_TYPE: Record<string, string> = {
 
 export const extensionFor = (mime: string) => EXT_BY_TYPE[mime] ?? 'jpg';
 
+export const extensionForAudio = (mime: string) =>
+  ({ 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' }[mime] ?? 'webm');
+
 /**
  * Downscales big photos and re-encodes them as JPEG so they upload fast and stay under the size limit.
  * GIFs are never touched (re-encoding would drop the animation). Small images are sent as-is.
