@@ -10,7 +10,7 @@ import { useSettings } from './hooks/useSettings';
 import { useToast } from './hooks/useToast';
 import { previewOf } from './lib/format';
 import { playPing, setAppBadge, showNotification } from './lib/notify';
-import { usernameEmail } from './lib/auth';
+import { legacyUsernameEmail, usernameEmail } from './lib/auth';
 import { USERNAME_HELP, USERNAME_RULE } from './lib/query';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { Conversation, Message, Profile } from './types/chat';
@@ -126,9 +126,14 @@ export default function App() {
     if (create && !USERNAME_RULE.test(name)) { setAuthError(USERNAME_HELP); setAuthLoading(false); return; }
     if (create && password.length < 6) { setAuthError('Choose a password with at least 6 characters.'); setAuthLoading(false); return; }
     const email = usernameEmail(name);
-    const result = create
+    let result = create
       ? await supabase.auth.signUp({ email, password, options: { data: { username: name } } })
       : await supabase.auth.signInWithPassword({ email, password });
+    // Accounts from the first password build used a domain Supabase later stopped accepting.
+    // The fallback lets those users retain their username/password without ever seeing an email.
+    if (!create && result.error && /invalid login credentials/i.test(result.error.message)) {
+      result = await supabase.auth.signInWithPassword({ email: legacyUsernameEmail(name), password });
+    }
     if (result.error) {
       setAuthError(create && /already registered/i.test(result.error.message) ? 'That username is already taken. Try signing in instead.' : result.error.message);
       setAuthLoading(false);
