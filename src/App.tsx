@@ -134,7 +134,12 @@ export default function App() {
       setAuthLoading(false);
       return;
     }
-    if (create && !result.data.session) setAuthError('Account created. Ask the site admin to disable email confirmation for username-only accounts, then sign in.');
+    if (create && !result.data.session) {
+      // The database trigger normally confirms DuoChat's internal Auth alias immediately.
+      // This fallback covers a project that has not yet run the latest migration.
+      const retry = await supabase.auth.signInWithPassword({ email, password });
+      if (retry.error) setAuthError('Account created, but it is not activated yet. Run Supabase script 10, then sign in.');
+    }
     setAuthLoading(false);
   };
 

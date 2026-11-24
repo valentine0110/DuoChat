@@ -22,6 +22,9 @@ begin
   insert into public.profiles (id, username)
   values (new.id, requested_name)
   on conflict (id) do nothing;
+  -- DuoChat's address is an internal Auth identifier, never a user's mailbox.
+  -- Confirm it here so Supabase's optional email-confirmation setting cannot block username/password accounts.
+  update auth.users set email_confirmed_at = coalesce(email_confirmed_at, now()) where id = new.id;
   return new;
 end;
 $$;
