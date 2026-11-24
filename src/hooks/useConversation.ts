@@ -506,8 +506,8 @@ export function useConversation(conversation: Conversation, me: Profile) {
   }, [sb, convId]);
 
   /**
-   * Opens a view-once photo: the image is downloaded into memory first, then the server copy is
-   * destroyed and the message is marked opened. The returned blob URL is the only copy left.
+   * Opens a view-once photo. The server grants a brief recovery window, so a tap or connection
+   * hiccup cannot destroy the photo before the recipient gets to see it.
    */
   const openViewOnce = useCallback(
     async (msg: Message): Promise<string | null> => {
@@ -531,9 +531,8 @@ export function useConversation(conversation: Conversation, me: Profile) {
         setError('This photo was already opened.');
         return null;
       }
-      void removeImages([path]);
       const viewedAt = new Date().toISOString();
-      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, viewed_at: viewedAt, image_url: null, image_path: null } : m)));
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, viewed_at: viewedAt } : m)));
       return URL.createObjectURL(blob);
     },
     [sb]

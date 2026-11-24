@@ -141,9 +141,13 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
   const openImage = async (msg: Message) => {
     if (!msg.image_url) return;
     closePopovers();
-    if (msg.is_view_once && msg.sender_id !== me.id && !msg.viewed_at) {
-      const url = await chat.openViewOnce(msg);
-      if (url) setLightbox({ url, viewOnce: true });
+    if (msg.is_view_once && msg.sender_id !== me.id) {
+      if (!msg.viewed_at) {
+        const url = await chat.openViewOnce(msg);
+        if (url) setLightbox({ url, viewOnce: true });
+        return;
+      }
+      setLightbox({ url: msg.image_url, viewOnce: true });
       return;
     }
     setLightbox({ url: msg.image_url, viewOnce: false });
