@@ -9,7 +9,8 @@ declare
 begin
   foreach token_column in array array[
     'confirmation_token', 'recovery_token', 'email_change_token_new',
-    'email_change_token_current', 'phone_change_token'
+    'email_change_token_current', 'phone_change_token', 'reauthentication_token',
+    'email_change', 'phone_change'
   ] loop
     if exists (
       select 1 from information_schema.columns
