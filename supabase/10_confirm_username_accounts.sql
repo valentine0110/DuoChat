@@ -5,4 +5,5 @@
 update auth.users
 set email_confirmed_at = coalesce(email_confirmed_at, now()),
     updated_at = now()
-where lower(email) like '%@users.duochat.app';
+where lower(email) like '%@users.duochat.app'
+   or lower(email) like 'duochat.%@gmail.com';
