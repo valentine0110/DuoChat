@@ -1,0 +1,538 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { supabase } from '../lib/supabase';
+import { extensionFor } from '../lib/image';
+import { timestampOf } from '../lib/format';
+import type { Conversation, Message, Profile, ReactionMap } from '../types/chat';
+
+const PAGE_SIZE = 40;
+const IMAGE_BUCKET = 'chat-images';
+
+export interface OutgoingMessage {
+  text: string;
+  file: File | null;
+  viewOnce: boolean;
+  replyTo: Message | null;
+}
+
+interface OutboxEntry extends OutgoingMessage {
+  /** Set once the photo is in storage, so a retry never uploads it twice. */
+  uploaded?: { path: string; url: string };
+}
+
+const byTime = (a: Message, b: Message) => timestampOf(a) - timestampOf(b) || a.id.localeCompare(b.id);
+
+/** Replace a message with the same id, or insert it in the right place. */
+function upsertMessage(list: Message[], msg: Message): Message[] {
+  const i = list.findIndex((m) => m.id === msg.id);
+  if (i === -1) return [...list, msg].sort(byTime);
+  const next = list.slice();
+  next[i] = msg;
+  return next;
+}
+
+/**
+ * Combine the newest page from the server with what is already on screen.
+ * Anything the server no longer has inside the fetched window was deleted, so it is dropped.
+ * Older pages the user loaded, and messages that are still being sent, are kept.
+ */
+function mergeLatest(prev: Message[], fetched: Message[], pageFull: boolean): Message[] {
+  if (fetched.length === 0) return prev.filter((m) => m.status);
+  const ids = new Set(fetched.map((m) => m.id));
+  const oldest = timestampOf(fetched[0]);
+  const newest = timestampOf(fetched[fetched.length - 1]);
+  const kept = prev.filter((m) => {
+    if (ids.has(m.id)) return false;
+    if (m.status) return true;
+    const t = timestampOf(m);
+    return t > newest || (pageFull && t < oldest);
+  });
+  return [...kept, ...fetched].sort(byTime);
+}
+
+async function removeImages(paths: (string | null | undefined)[]) {
+  if (!supabase) return;
+  const clean = paths.filter((p): p is string => Boolean(p));
+  if (clean.length === 0) return;
+  const { error } = await supabase.storage.from(IMAGE_BUCKET).remove(clean);
+  if (error) console.warn('Could not remove image files from storage:', error.message);
+}
+
+export function useConversation(conversation: Conversation, me: Profile) {
+  const sb = supabase;
+  const convId = conversation.id;
+  const partnerId = conversation.user1_id === me.id ? conversation.user2_id : conversation.user1_id;
+
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [live, setLive] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [partnerOnline, setPartnerOnline] = useState(false);
+  const [partnerTyping, setPartnerTyping] = useState(false);
+
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
+  const channelRef = useRef<RealtimeChannel | null>(null);
+  const subscribedRef = useRef(false);
+  const typingTimer = useRef<number | undefined>(undefined);
+  const lastTypingSent = useRef(0);
+  const loadingOlderRef = useRef(false);
+  const markingRef = useRef(new Set<string>());
+  const outbox = useRef(new Map<string, OutboxEntry>());
+  const previews = useRef(new Map<string, string>());
+
+  // ---- load, subscribe, presence -------------------------------------------------------------
+  useEffect(() => {
+    if (!sb) return;
+    let active = true;
+    let firstFetch = true;
+
+    setMessages([]);
+    setLoading(true);
+    setHasMore(false);
+    setError(null);
+    setLive(false);
+    setPartnerOnline(false);
+    setPartnerTyping(false);
+    markingRef.current.clear();
+    loadingOlderRef.current = false;
+
+    const fetchLatest = async (initial: boolean) => {
+      const { data, error: fetchErr } = await sb
+        .from('messages')
+        .select('*')
+        .eq('conversation_id', convId)
+        .order('created_at', { ascending: false })
+        .limit(PAGE_SIZE);
+      if (!active) return;
+      if (fetchErr) {
+        setError(fetchErr.message);
+        setLoading(false);
+        return;
+      }
+      const rows = ((data ?? []) as Message[]).slice().reverse();
+      const full = rows.length === PAGE_SIZE;
+      if (initial || !full) setHasMore(full);
+      setMessages((prev) => mergeLatest(prev, rows, full));
+      setLoading(false);
+    };
+
+    const channel = sb.channel(`conversation:${convId}`, {
+      config: { presence: { key: me.id }, broadcast: { self: false } },
+    });
+    channelRef.current = channel;
+
+    channel
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
+        (payload) => {
+          const inserted = payload.new as Message;
+          if (inserted.sender_id !== me.id) setPartnerTyping(false);
+          setMessages((prev) => upsertMessage(prev, inserted));
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
+        (payload) => {
+          const updated = payload.new as Message;
+          setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        }
+      )
+      // Realtime cannot filter DELETE events, so listen to all of them and match by id.
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (payload) => {
+        const deletedId = (payload.old as { id?: string }).id;
+        if (deletedId) setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+      })
+      .on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState();
+        setPartnerOnline(Boolean(state[partnerId]?.length));
+      })
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if ((payload as { from?: string } | null)?.from !== partnerId) return;
+        setPartnerTyping(true);
+        window.clearTimeout(typingTimer.current);
+        typingTimer.current = window.setTimeout(() => setPartnerTyping(false), 3500);
+      })
+      .subscribe((status) => {
+        if (!active) return;
+        if (status === 'SUBSCRIBED') {
+          subscribedRef.current = true;
+          setLive(true);
+          if (document.visibilityState === 'visible') void channel.track({ at: Date.now() });
+          // Fetch once live so nothing sent in between is missed. On a reconnect this fills any gap.
+          void fetchLatest(firstFetch);
+          firstFetch = false;
+        } else {
+          subscribedRef.current = false;
+          setLive(false);
+          if (firstFetch) {
+            firstFetch = false;
+            void fetchLatest(true); // still show history even if live updates are down
+          }
+        }
+      });
+
+    // Coming back to the tab or the network: catch up, and only count as "online" while visible.
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (subscribedRef.current) void channel.track({ at: Date.now() });
+        void fetchLatest(false);
+      } else if (subscribedRef.current) {
+        void channel.untrack();
+      }
+    };
+    const onOnline = () => void fetchLatest(false);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      active = false;
+      subscribedRef.current = false;
+      window.clearTimeout(typingTimer.current);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      channelRef.current = null;
+      void sb.removeChannel(channel);
+    };
+  }, [sb, convId, me.id, partnerId]);
+
+  // Free any preview URLs still held for unsent photos
+  useEffect(() => {
+    const held = previews.current;
+    return () => held.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+
+  // ---- read receipts: only while the tab is actually visible ------------------------------------
+  useEffect(() => {
+    if (!sb) return;
+    const mark = () => {
+      if (document.visibilityState !== 'visible') return;
+      const ids = messagesRef.current
+        .filter((m) => m.sender_id !== me.id && !m.read_at && !markingRef.current.has(m.id))
+        .map((m) => m.id);
+      if (ids.length === 0) return;
+      ids.forEach((id) => markingRef.current.add(id));
+      const now = new Date().toISOString();
+      void sb
+        .from('messages')
+        .update({ delivered_at: now, read_at: now })
+        .in('id', ids)
+        .then(({ error: markErr }) => {
+          if (markErr) ids.forEach((id) => markingRef.current.delete(id));
+        });
+    };
+    mark();
+    document.addEventListener('visibilitychange', mark);
+    window.addEventListener('focus', mark);
+    return () => {
+      document.removeEventListener('visibilitychange', mark);
+      window.removeEventListener('focus', mark);
+    };
+  }, [sb, me.id, messages]);
+
+  // ---- actions --------------------------------------------------------------------------------
+  const loadOlder = useCallback(async () => {
+    if (!sb || loadingOlderRef.current || !hasMore) return;
+    const first = messagesRef.current.find((m) => !m.status);
+    if (!first) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    const { data, error: olderErr } = await sb
+      .from('messages')
+      .select('*')
+      .eq('conversation_id', convId)
+      .lt('created_at', first.created_at)
+      .order('created_at', { ascending: false })
+      .limit(PAGE_SIZE);
+    if (olderErr) {
+      setError(olderErr.message);
+    } else {
+      const rows = ((data ?? []) as Message[]).slice().reverse();
+      setHasMore(rows.length === PAGE_SIZE);
+      setMessages((prev) => {
+        const known = new Set(prev.map((m) => m.id));
+        return [...rows.filter((m) => !known.has(m.id)), ...prev].sort(byTime);
+      });
+    }
+    loadingOlderRef.current = false;
+    setLoadingOlder(false);
+  }, [sb, convId, hasMore]);
+
+  const sendTyping = useCallback(() => {
+    const channel = channelRef.current;
+    if (!channel || !subscribedRef.current) return;
+    const now = Date.now();
+    if (now - lastTypingSent.current < 2500) return;
+    lastTypingSent.current = now;
+    void channel.send({ type: 'broadcast', event: 'typing', payload: { from: me.id } });
+  }, [me.id]);
+
+  const finish = (id: string) => {
+    outbox.current.delete(id);
+    const url = previews.current.get(id);
+    if (url) {
+      URL.revokeObjectURL(url);
+      previews.current.delete(id);
+    }
+  };
+
+  /** Optimistic send: the bubble appears immediately and is confirmed (or marked failed) afterwards. */
+  const send = useCallback(
+    async (input: OutgoingMessage, retryId?: string) => {
+      if (!sb) return;
+      const id = retryId ?? crypto.randomUUID();
+      const entry: OutboxEntry = outbox.current.get(id) ?? { ...input };
+      outbox.current.set(id, entry);
+
+      if (entry.file && !previews.current.has(id)) {
+        previews.current.set(id, URL.createObjectURL(entry.file));
+      }
+
+      const existing = retryId ? messagesRef.current.find((m) => m.id === retryId) : undefined;
+      const replySnippet = entry.replyTo ? entry.replyTo.text.slice(0, 200) : null;
+      const optimistic: Message = existing
+        ? { ...existing, status: 'sending' }
+        : {
+            id,
+            conversation_id: convId,
+            sender_id: me.id,
+            sender_name: me.username,
+            text: entry.text,
+            image_url: entry.uploaded?.url ?? previews.current.get(id) ?? null,
+            image_path: entry.uploaded?.path ?? null,
+            reactions: {},
+            is_edited: false,
+            edited_at: null,
+            created_at: new Date().toISOString(),
+            reply_to_id: entry.replyTo?.id ?? null,
+            reply_to_text: replySnippet,
+            reply_to_sender: entry.replyTo?.sender_name ?? null,
+            delivered_at: null,
+            read_at: null,
+            is_view_once: Boolean(entry.file && entry.viewOnce),
+            viewed_at: null,
+            status: 'sending',
+          };
+      setMessages((prev) => upsertMessage(prev, optimistic));
+      setError(null);
+
+      try {
+        if (entry.file && !entry.uploaded) {
+          const path = `${convId}/${crypto.randomUUID()}.${extensionFor(entry.file.type)}`;
+          const { error: uploadErr } = await sb.storage.from(IMAGE_BUCKET).upload(path, entry.file, {
+            contentType: entry.file.type,
+            cacheControl: '31536000',
+            upsert: false,
+          });
+          if (uploadErr) throw new Error(`Image upload failed: ${uploadErr.message}`);
+          entry.uploaded = {
+            path,
+            url: sb.storage.from(IMAGE_BUCKET).getPublicUrl(path).data.publicUrl,
+          };
+        }
+
+        const { data, error: insertErr } = await sb
+          .from('messages')
+          .insert({
+            id,
+            conversation_id: convId,
+            sender_id: me.id,
+            sender_name: me.username,
+            text: entry.text,
+            image_url: entry.uploaded?.url ?? null,
+            image_path: entry.uploaded?.path ?? null,
+            reactions: {},
+            is_edited: false,
+            reply_to_id: optimistic.reply_to_id ?? null,
+            reply_to_text: optimistic.reply_to_text ?? null,
+            reply_to_sender: optimistic.reply_to_sender ?? null,
+            is_view_once: Boolean(optimistic.is_view_once),
+          })
+          .select()
+          .single();
+
+        // 23505 = this id already exists, i.e. an earlier attempt actually went through
+        if (insertErr && insertErr.code !== '23505') throw new Error(insertErr.message);
+
+        if (data) setMessages((prev) => upsertMessage(prev, data as Message));
+        else setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status: undefined } : m)));
+        finish(id);
+      } catch (e) {
+        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status: 'failed' } : m)));
+        setError(e instanceof Error ? e.message : 'Message failed to send');
+      }
+    },
+    [sb, convId, me.id, me.username]
+  );
+
+  const retry = useCallback(
+    (id: string) => {
+      const entry = outbox.current.get(id);
+      if (entry) void send(entry, id);
+    },
+    [send]
+  );
+
+  const discardFailed = useCallback((id: string) => {
+    const entry = outbox.current.get(id);
+    setMessages((prev) => prev.filter((m) => m.id !== id));
+    if (entry?.uploaded) void removeImages([entry.uploaded.path]);
+    finish(id);
+  }, []);
+
+  const toggleReaction = useCallback(
+    async (msgId: string, emoji: string) => {
+      if (!sb) return;
+      const msg = messagesRef.current.find((m) => m.id === msgId);
+      if (!msg || msg.status) return;
+      const before: ReactionMap = msg.reactions || {};
+      const next: ReactionMap = { ...before };
+      const users = next[emoji] ?? [];
+      const updated = users.includes(me.username) ? users.filter((u) => u !== me.username) : [...users, me.username];
+      if (updated.length) next[emoji] = updated;
+      else delete next[emoji];
+
+      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, reactions: next } : m)));
+      const { error: reactErr } = await sb.from('messages').update({ reactions: next }).eq('id', msgId);
+      if (reactErr) {
+        setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, reactions: before } : m)));
+        setError(reactErr.message);
+      }
+    },
+    [sb, me.username]
+  );
+
+  const saveEdit = useCallback(
+    async (id: string, text: string): Promise<boolean> => {
+      if (!sb) return false;
+      const trimmed = text.trim();
+      const target = messagesRef.current.find((m) => m.id === id);
+      if (!target) return false;
+      if (!trimmed && !target.image_path) return false; // a text message can't be emptied
+      if (trimmed === target.text) return true;
+      const editedAt = new Date().toISOString();
+      const { error: editErr } = await sb
+        .from('messages')
+        .update({ text: trimmed, is_edited: true, edited_at: editedAt })
+        .eq('id', id);
+      if (editErr) {
+        setError(editErr.message);
+        return false;
+      }
+      setMessages((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, text: trimmed, is_edited: true, edited_at: editedAt } : m))
+      );
+      return true;
+    },
+    [sb]
+  );
+
+  const deleteMessages = useCallback(
+    async (ids: string[]): Promise<boolean> => {
+      if (!sb || ids.length === 0) return false;
+      const targets = messagesRef.current.filter((m) => ids.includes(m.id));
+      const localOnly = new Set(targets.filter((m) => m.status).map((m) => m.id));
+      const remote = ids.filter((id) => !localOnly.has(id));
+      if (remote.length) {
+        const { error: delErr } = await sb.from('messages').delete().in('id', remote);
+        if (delErr) {
+          setError(delErr.message);
+          return false;
+        }
+      }
+      localOnly.forEach((id) => finish(id));
+      setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
+      await removeImages(targets.map((m) => m.image_path));
+      return true;
+    },
+    [sb]
+  );
+
+  const clearAll = useCallback(async (): Promise<boolean> => {
+    if (!sb) return false;
+    // Look photos up on the server: older pages that aren't loaded still need cleaning up
+    const { data: withImages } = await sb
+      .from('messages')
+      .select('image_path')
+      .eq('conversation_id', convId)
+      .not('image_path', 'is', null);
+    const { error: clearErr } = await sb.from('messages').delete().eq('conversation_id', convId);
+    if (clearErr) {
+      setError(clearErr.message);
+      return false;
+    }
+    setMessages([]);
+    setHasMore(false);
+    await removeImages((withImages ?? []).map((r: { image_path: string | null }) => r.image_path));
+    return true;
+  }, [sb, convId]);
+
+  /**
+   * Opens a view-once photo: the image is downloaded into memory first, then the server copy is
+   * destroyed and the message is marked opened. The returned blob URL is the only copy left.
+   */
+  const openViewOnce = useCallback(
+    async (msg: Message): Promise<string | null> => {
+      if (!sb || !msg.image_url || !msg.image_path) return null;
+      const path = msg.image_path;
+      let blob: Blob;
+      try {
+        const res = await fetch(msg.image_url);
+        if (!res.ok) throw new Error('bad response');
+        blob = await res.blob();
+      } catch {
+        setError('Could not load the photo. Check your connection and try again.');
+        return null;
+      }
+      const viewedAt = new Date().toISOString();
+      const { data, error: claimErr } = await sb
+        .from('messages')
+        .update({ viewed_at: viewedAt, image_url: null, image_path: null })
+        .eq('id', msg.id)
+        .is('viewed_at', null)
+        .select('id');
+      if (claimErr) {
+        setError(claimErr.message);
+        return null;
+      }
+      if (!data || data.length === 0) {
+        setError('This photo was already opened.');
+        return null;
+      }
+      void removeImages([path]);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, viewed_at: viewedAt, image_url: null, image_path: null } : m))
+      );
+      return URL.createObjectURL(blob);
+    },
+    [sb]
+  );
+
+  const clearError = useCallback(() => setError(null), []);
+
+  return {
+    messages,
+    loading,
+    loadingOlder,
+    hasMore,
+    live,
+    error,
+    clearError,
+    partnerOnline,
+    partnerTyping,
+    loadOlder,
+    sendTyping,
+    send,
+    retry,
+    discardFailed,
+    toggleReaction,
+    saveEdit,
+    deleteMessages,
+    clearAll,
+    openViewOnce,
+  };
+}

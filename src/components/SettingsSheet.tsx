@@ -1,0 +1,172 @@
+import { useEffect } from 'react';
+import { Bell, BellOff, LogOut, Volume2, VolumeX, X } from 'lucide-react';
+import { ACCENTS } from '../hooks/useSettings';
+import { askNotificationPermission, notificationsSupported, playPing } from '../lib/notify';
+import type { Profile, Settings } from '../types/chat';
+
+interface Props {
+  me: Profile;
+  settings: Settings;
+  onChange: (patch: Partial<Settings>) => void;
+  onSignOut: () => void;
+  onClose: () => void;
+  showToast: (message: string) => void;
+}
+
+function Row({
+  title,
+  hint,
+  on,
+  onToggle,
+  iconOn,
+  iconOff,
+}: {
+  title: string;
+  hint: string;
+  on: boolean;
+  onToggle: () => void;
+  iconOn: React.ReactNode;
+  iconOff: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      role="switch"
+      aria-checked={on}
+      className="w-full flex items-center gap-3 p-3 rounded-xl bg-slate-800/60 hover:bg-slate-800 border border-slate-700/70 text-left"
+    >
+      <span className={on ? 'text-accent-400' : 'text-slate-500'}>{on ? iconOn : iconOff}</span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-sm font-medium">{title}</span>
+        <span className="block text-xs text-slate-400">{hint}</span>
+      </span>
+      <span
+        className={`relative w-10 h-6 rounded-full transition-colors ${on ? 'bg-accent-600' : 'bg-slate-600'}`}
+        aria-hidden="true"
+      >
+        <span
+          className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${
+            on ? 'translate-x-4' : ''
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
+
+export default function SettingsSheet({ me, settings, onChange, onSignOut, onClose, showToast }: Props) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const toggleNotifications = async () => {
+    if (settings.notifications) {
+      onChange({ notifications: false });
+      return;
+    }
+    const result = await askNotificationPermission();
+    if (result === 'granted') {
+      onChange({ notifications: true });
+      showToast('Notifications on');
+    } else if (result === 'unsupported') {
+      showToast('This browser does not support notifications');
+    } else {
+      showToast('Notifications are blocked in your browser settings');
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-4"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-sm bg-slate-900 border border-slate-700 rounded-t-2xl sm:rounded-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5 animate-sheet"
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold">Settings</h2>
+            <p className="text-xs text-slate-400">Signed in as @{me.username}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="p-2 rounded-lg hover:bg-slate-800 text-slate-300"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div>
+          <p className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">Accent colour</p>
+          <div className="flex gap-3">
+            {ACCENTS.map((a) => (
+              <button
+                key={a.name}
+                type="button"
+                onClick={() => onChange({ accent: a.name })}
+                aria-label={a.label}
+                aria-pressed={settings.accent === a.name}
+                style={{ backgroundColor: a.swatch }}
+                className={`w-9 h-9 rounded-full transition-transform ${
+                  settings.accent === a.name
+                    ? 'ring-2 ring-offset-2 ring-offset-slate-900 ring-white scale-110'
+                    : 'hover:scale-105'
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <Row
+            title="Message sound"
+            hint="A soft ping for new messages"
+            on={settings.sound}
+            onToggle={() => {
+              if (!settings.sound) playPing();
+              onChange({ sound: !settings.sound });
+            }}
+            iconOn={<Volume2 className="w-5 h-5" />}
+            iconOff={<VolumeX className="w-5 h-5" />}
+          />
+          {notificationsSupported() && (
+            <Row
+              title="Notifications"
+              hint="When DuoChat is in the background"
+              on={settings.notifications}
+              onToggle={() => void toggleNotifications()}
+              iconOn={<Bell className="w-5 h-5" />}
+              iconOff={<BellOff className="w-5 h-5" />}
+            />
+          )}
+        </div>
+
+        <p className="text-xs text-slate-500 leading-relaxed">
+          Tip: choose “Install app” or “Add to Home Screen” in your browser menu to use DuoChat like a normal app.
+          Notifications only arrive while the app is open or running in the background.
+        </p>
+
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-sm text-slate-200"
+        >
+          <LogOut className="w-4 h-4" />
+          Switch account
+        </button>
+      </div>
+    </div>
+  );
+}

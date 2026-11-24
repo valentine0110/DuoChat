@@ -1,0 +1,62 @@
+import type { Message } from '../types/chat';
+
+export const GROUP_GAP_MS = 5 * 60_000;
+
+export const timestampOf = (m: Pick<Message, 'created_at'>) => new Date(m.created_at).getTime();
+
+export const formatTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+export const isSameDay = (a: string | Date, b: string | Date) => {
+  const x = new Date(a);
+  const y = new Date(b);
+  return (
+    x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate()
+  );
+};
+
+const yesterday = () => {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d;
+};
+
+/** "Today", "Yesterday", a weekday for the last week, otherwise a short date. */
+export function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  if (isSameDay(d, now)) return 'Today';
+  if (isSameDay(d, yesterday())) return 'Yesterday';
+  if ((now.getTime() - d.getTime()) / 86_400_000 < 6) {
+    return d.toLocaleDateString([], { weekday: 'long' });
+  }
+  return d.toLocaleDateString([], {
+    day: 'numeric',
+    month: 'short',
+    year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  });
+}
+
+/** Compact timestamp for the chat list. */
+export function listTime(iso: string): string {
+  const d = new Date(iso);
+  if (isSameDay(d, new Date())) return formatTime(iso);
+  if (isSameDay(d, yesterday())) return 'Yesterday';
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200d|\ufe0f)+$/u;
+
+/** True for short messages made only of emoji, which are shown large without a bubble. */
+export function isEmojiOnly(text: string): boolean {
+  const t = text.replace(/\s+/g, '');
+  return t.length > 0 && Array.from(t).length <= 8 && EMOJI_ONLY.test(t);
+}
+
+/** One-line preview used in the chat list and reply quotes. */
+export function previewOf(m: Message | null | undefined): string {
+  if (!m) return '';
+  if (m.is_view_once) return '📷 View-once photo';
+  if (m.image_path || m.image_url) return m.text ? `📷 ${m.text}` : '📷 Photo';
+  return m.text;
+}

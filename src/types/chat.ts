@@ -1,0 +1,61 @@
+export type ReactionMap = Record<string, string[]>;
+export type AccentName = 'indigo' | 'violet' | 'rose' | 'emerald' | 'sky';
+/** Client-only delivery state for messages that haven't been confirmed by the server yet. */
+export type SendStatus = 'sending' | 'failed';
+
+export interface Profile {
+  id: string;
+  username: string;
+  friend_code: string;
+  created_at: string;
+}
+
+export interface Conversation {
+  id: string;
+  user1_id: string;
+  user2_id: string;
+  pair_key: string;
+  created_at: string;
+  partner?: Profile;
+}
+
+export interface Message {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  sender_name: string;
+  text: string;
+  image_url: string | null;
+  image_path: string | null;
+  reactions: ReactionMap;
+  is_edited: boolean;
+  edited_at: string | null;
+  created_at: string;
+  reply_to_id?: string | null;
+  reply_to_text?: string | null;
+  reply_to_sender?: string | null;
+  delivered_at?: string | null;
+  read_at?: string | null;
+  is_view_once?: boolean;
+  viewed_at?: string | null;
+  /** Never stored in the database. */
+  status?: SendStatus;
+}
+
+export interface PendingChat {
+  id: string;
+  requester_id: string;
+  recipient_username: string;
+  created_at: string;
+}
+
+export interface ChatSummary extends Conversation {
+  last: Message | null;
+  unread: number;
+}
+
+export interface Settings {
+  sound: boolean;
+  notifications: boolean;
+  accent: AccentName;
+}
