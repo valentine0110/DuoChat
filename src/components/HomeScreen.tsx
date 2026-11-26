@@ -89,7 +89,7 @@ export default function HomeScreen(p: Props) {
     <div className="min-h-[100dvh] text-slate-100 flex items-start sm:items-center justify-center sm:p-4">
       <div className="app-surface w-full sm:max-w-lg min-h-[100dvh] sm:min-h-0 bg-slate-900/95 sm:border border-slate-700/60 sm:rounded-[1.75rem] overflow-hidden">
         <header className="px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] border-b border-slate-800/80 bg-slate-900/70 flex items-center gap-3">
-          <Avatar name={me.username} size="lg" />
+          <Avatar name={me.username} url={me.avatar_url} size="lg" />
           <div className="min-w-0 flex-1">
             <h1 className="text-lg font-bold tracking-tight truncate">@{me.username}</h1>
             <button
@@ -159,7 +159,7 @@ export default function HomeScreen(p: Props) {
                         onClick={() => p.onOpen(c)}
                         className="w-full flex items-center gap-3 p-3.5 rounded-2xl bg-slate-800/45 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-left transition-all hover:-translate-y-px"
                       >
-                        <Avatar name={name} size="lg" />
+                      <Avatar name={name} url={c.partner?.avatar_url} size="lg" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-baseline justify-between gap-2">
                             <p className="text-sm font-medium truncate">@{name}</p>
@@ -287,7 +287,7 @@ export default function HomeScreen(p: Props) {
                       key={user.id}
                       className="flex items-center gap-3 p-3 rounded-xl bg-slate-800/70 border border-slate-700/70"
                     >
-                      <Avatar name={user.username} />
+                      <Avatar name={user.username} url={user.avatar_url} />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium truncate">@{user.username}</p>
                         <p className="text-xs text-slate-400 font-mono">Code: {user.friend_code}</p>

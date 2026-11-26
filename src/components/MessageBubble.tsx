@@ -6,6 +6,8 @@ import {
   Copy,
   EyeOff,
   Mic,
+  FileText,
+  Download,
   Pencil,
   Reply,
   RotateCw,
@@ -61,6 +63,7 @@ export default function MessageBubble(p: Props) {
   // that a view-once photo still exists; image_url can briefly be empty while it is refreshed.
   const hasPhotoPointer = Boolean(msg.image_path || msg.image_url);
   const hasVoice = Boolean(msg.audio_url);
+  const hasFile = Boolean(msg.file_url);
   // A legacy client could set viewed_at before the object-removal step completed. If the image is
   // still present, keep it accessible instead of showing a misleading “already opened” state.
   const viewOnceOpened = Boolean(msg.is_view_once && msg.viewed_at && !hasPhotoPointer);
@@ -217,6 +220,13 @@ export default function MessageBubble(p: Props) {
                 </div>
               )
             )}
+
+            {hasFile && (
+              <a href={msg.file_url!} target="_blank" rel="noreferrer" download={msg.file_name || true} className={`flex items-center gap-3 rounded-xl border p-3 ${isOwn ? 'border-white/25 bg-black/15' : 'border-slate-600 bg-slate-900/50'} ${msg.text ? 'mb-2' : ''}`}>
+                <FileText className="w-7 h-7 shrink-0" /><span className="min-w-0 flex-1"><span className="block text-sm font-medium truncate">{msg.file_name || 'Attachment'}</span><span className="block text-[11px] opacity-75">{msg.file_type?.startsWith('video/') ? 'Video' : 'File'}{msg.file_size ? ` · ${(msg.file_size / 1024 / 1024).toFixed(1)} MB` : ''}</span></span><Download className="w-4 h-4 shrink-0" />
+              </a>
+            )}
+            {hasFile && msg.file_type?.startsWith('video/') && <video controls preload="metadata" src={msg.file_url!} className="mb-2 max-h-64 rounded-xl max-w-full" />}
 
             {p.editing ? (
               <div className="flex flex-col gap-2 min-w-[220px]">

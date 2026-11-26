@@ -7,6 +7,7 @@ import {
   Eraser,
   Loader2,
   Settings as SettingsIcon,
+  ShieldBan,
   Square,
   Trash2,
   WifiOff,
@@ -20,6 +21,7 @@ import MessageBubble from './MessageBubble';
 import { useConversation } from '../hooks/useConversation';
 import { useOnline } from '../hooks/useOnline';
 import { GROUP_GAP_MS, dayLabel, isSameDay, timestampOf } from '../lib/format';
+import { supabase } from '../lib/supabase';
 import type { Conversation, Message, Profile } from '../types/chat';
 
 interface Props {
@@ -30,7 +32,7 @@ interface Props {
   showToast: (message: string) => void;
 }
 
-type Confirm = { kind: 'clear' } | { kind: 'selected' } | { kind: 'single'; id: string } | null;
+type Confirm = { kind: 'clear' } | { kind: 'selected' } | { kind: 'single'; id: string } | { kind: 'block' } | null;
 interface LightboxState {
   url: string;
   viewOnce: boolean;
@@ -185,6 +187,13 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
     const action = confirm;
     setConfirm(null);
     if (!action) return;
+    if (action.kind === 'block' && partner) {
+      if (!supabase) return;
+      const { error } = await supabase.rpc('block_user', { target: partner.id });
+      if (error) showToast(error.message);
+      else { showToast('Contact blocked'); onBack(); }
+      return;
+    }
     if (action.kind === 'clear') {
       if (await chat.clearAll()) {
         leaveSelection();
@@ -198,7 +207,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
         leaveSelection();
         showToast(`Deleted ${ids.length} message${ids.length === 1 ? '' : 's'}`);
       }
-    } else if (await chat.deleteMessages([action.id])) {
+    } else if (action.kind === 'single' && await chat.deleteMessages([action.id])) {
       if (replyTo?.id === action.id) setReplyTo(null);
       showToast('Message deleted');
     }
@@ -213,6 +222,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
         confirmLabel: 'Clear chat',
       };
     }
+    if (confirm.kind === 'block') return { title: `Block @${partnerName}?`, body: 'They will not be notified, and neither of you will be able to contact the other.', confirmLabel: 'Block' };
     if (confirm.kind === 'selected') {
       const n = selectedIds.size;
       return {
@@ -244,13 +254,21 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
+              onClick={() => setConfirm({ kind: 'block' })}
+              aria-label={`Block @${partnerName}`}
+              className="p-2 rounded-lg bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-slate-300"
+            >
+              <ShieldBan className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={onBack}
               aria-label="Back to chats"
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <Avatar name={partnerName} online={chat.partnerOnline} />
+            <Avatar name={partnerName} url={partner?.avatar_url} online={chat.partnerOnline} />
             <div className="min-w-0">
               <h1 className="font-bold tracking-tight text-base truncate">@{partnerName}</h1>
               <p className={`text-xs ${status.color}`} aria-live="polite">

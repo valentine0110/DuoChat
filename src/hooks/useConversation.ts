@@ -8,11 +8,13 @@ import type { Conversation, Message, Profile, ReactionMap } from '../types/chat'
 const PAGE_SIZE = 40;
 const IMAGE_BUCKET = 'chat-images';
 const VOICE_BUCKET = 'chat-voice';
+const FILE_BUCKET = 'chat-files';
 
 export interface OutgoingMessage {
   text: string;
   file: File | null;
   voice: { file: File; durationMs: number } | null;
+  attachment: File | null;
   viewOnce: boolean;
   replyTo: Message | null;
 }
@@ -21,6 +23,7 @@ interface OutboxEntry extends OutgoingMessage {
   /** Set once the photo is in storage, so a retry never uploads it twice. */
   uploaded?: { path: string; url: string };
   uploadedVoice?: { path: string; url: string };
+  uploadedAttachment?: { path: string; url: string };
 }
 
 const byTime = (a: Message, b: Message) => timestampOf(a) - timestampOf(b) || a.id.localeCompare(b.id);
@@ -74,8 +77,8 @@ async function signedUrl(bucket: string, path: string | null | undefined): Promi
 }
 
 async function hydrateMedia(msg: Message): Promise<Message> {
-  const [imageUrl, audioUrl] = await Promise.all([signedUrl(IMAGE_BUCKET, msg.image_path), signedUrl(VOICE_BUCKET, msg.audio_path)]);
-  return { ...msg, image_url: imageUrl ?? msg.image_url, audio_url: audioUrl ?? msg.audio_url };
+  const [imageUrl, audioUrl, fileUrl] = await Promise.all([signedUrl(IMAGE_BUCKET, msg.image_path), signedUrl(VOICE_BUCKET, msg.audio_path), signedUrl(FILE_BUCKET, msg.file_path)]);
+  return { ...msg, image_url: imageUrl ?? msg.image_url, audio_url: audioUrl ?? msg.audio_url, file_url: fileUrl ?? msg.file_url };
 }
 
 export function useConversation(conversation: Conversation, me: Profile) {
@@ -324,6 +327,11 @@ export function useConversation(conversation: Conversation, me: Profile) {
             audio_url: entry.uploadedVoice?.url ?? null,
             audio_path: entry.uploadedVoice?.path ?? null,
             audio_duration_ms: entry.voice?.durationMs ?? null,
+            file_url: entry.uploadedAttachment?.url ?? null,
+            file_path: entry.uploadedAttachment?.path ?? null,
+            file_name: entry.attachment?.name ?? null,
+            file_type: entry.attachment?.type ?? null,
+            file_size: entry.attachment?.size ?? null,
             reactions: {},
             is_edited: false,
             edited_at: null,
@@ -360,6 +368,12 @@ export function useConversation(conversation: Conversation, me: Profile) {
           if (uploadErr) throw new Error(`Voice upload failed: ${uploadErr.message}`);
           entry.uploadedVoice = { path, url: (await signedUrl(VOICE_BUCKET, path)) ?? '' };
         }
+        if (entry.attachment && !entry.uploadedAttachment) {
+          const path = `${convId}/${crypto.randomUUID()}-${entry.attachment.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          const { error: uploadErr } = await sb.storage.from(FILE_BUCKET).upload(path, entry.attachment, { contentType: entry.attachment.type, cacheControl: '31536000', upsert: false });
+          if (uploadErr) throw new Error(`File upload failed: ${uploadErr.message}`);
+          entry.uploadedAttachment = { path, url: (await signedUrl(FILE_BUCKET, path)) ?? '' };
+        }
 
         const { data, error: insertErr } = await sb
           .from('messages')
@@ -374,6 +388,11 @@ export function useConversation(conversation: Conversation, me: Profile) {
             audio_url: null,
             audio_path: entry.uploadedVoice?.path ?? null,
             audio_duration_ms: entry.voice?.durationMs ?? null,
+            file_url: null,
+            file_path: entry.uploadedAttachment?.path ?? null,
+            file_name: entry.attachment?.name ?? null,
+            file_type: entry.attachment?.type ?? null,
+            file_size: entry.attachment?.size ?? null,
             reactions: {},
             is_edited: false,
             reply_to_id: optimistic.reply_to_id ?? null,
@@ -414,6 +433,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     setMessages((prev) => prev.filter((m) => m.id !== id));
     if (entry?.uploaded) void removeImages([entry.uploaded.path]);
     if (entry?.uploadedVoice) void removeVoice([entry.uploadedVoice.path]);
+    if (entry?.uploadedAttachment) void sb?.storage.from(FILE_BUCKET).remove([entry.uploadedAttachment.path]);
     finish(id);
   }, []);
 
@@ -481,6 +501,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
       setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
       await removeImages(targets.map((m) => m.image_path));
       await removeVoice(targets.map((m) => m.audio_path));
+      await sb.storage.from(FILE_BUCKET).remove(targets.map((m) => m.file_path).filter((p): p is string => Boolean(p)));
       return true;
     },
     [sb]
@@ -491,7 +512,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     // Look photos up on the server: older pages that aren't loaded still need cleaning up
     const { data: withImages } = await sb
       .from('messages')
-      .select('image_path,audio_path')
+      .select('image_path,audio_path,file_path')
       .eq('conversation_id', convId);
     const { error: clearErr } = await sb.rpc('clear_conversation_messages', { target_conversation_id: convId });
     if (clearErr) {
@@ -502,6 +523,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     setHasMore(false);
     await removeImages((withImages ?? []).map((r: { image_path: string | null }) => r.image_path));
     await removeVoice((withImages ?? []).map((r: { audio_path: string | null }) => r.audio_path));
+    await sb.storage.from(FILE_BUCKET).remove((withImages ?? []).map((r: { file_path: string | null }) => r.file_path).filter((p): p is string => Boolean(p)));
     return true;
   }, [sb, convId]);
 

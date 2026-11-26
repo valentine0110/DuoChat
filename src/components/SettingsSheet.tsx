@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { Bell, BellOff, LogOut, Volume2, VolumeX, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Bell, BellOff, Camera, LogOut, Volume2, VolumeX, X } from 'lucide-react';
+import { usernameEmail } from '../lib/auth';
 import { ACCENTS } from '../hooks/useSettings';
 import { askNotificationPermission, notificationsSupported, playPing } from '../lib/notify';
 import { supabase } from '../lib/supabase';
@@ -9,6 +10,7 @@ interface Props {
   me: Profile;
   settings: Settings;
   onChange: (patch: Partial<Settings>) => void;
+  onProfileUpdated: (profile: Profile) => void;
   onSignOut: () => void;
   onClose: () => void;
   showToast: (message: string) => void;
@@ -56,10 +58,13 @@ function Row({
   );
 }
 
-export default function SettingsSheet({ me, settings, onChange, onSignOut, onClose, showToast }: Props) {
+export default function SettingsSheet({ me, settings, onChange, onProfileUpdated, onSignOut, onClose, showToast }: Props) {
   const [resetUsername, setResetUsername] = useState('');
   const [resetPassword, setResetPassword] = useState('');
   const [resetting, setResetting] = useState(false);
+  const [newUsername, setNewUsername] = useState(me.username);
+  const [updatingProfile, setUpdatingProfile] = useState(false);
+  const avatarRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -93,6 +98,30 @@ export default function SettingsSheet({ me, settings, onChange, onSignOut, onClo
     else { setResetUsername(''); setResetPassword(''); showToast('Password reset'); }
   };
 
+  const updateUsername = async () => {
+    if (!supabase || !newUsername.trim() || newUsername.trim() === me.username) return;
+    setUpdatingProfile(true);
+    const { data, error } = await supabase.functions.invoke('update-username', { body: { username: newUsername.trim(), email: usernameEmail(newUsername) } });
+    setUpdatingProfile(false);
+    if (error) return showToast(error.message || 'Could not update username');
+    onProfileUpdated({ ...me, username: data.username });
+    showToast('Username updated');
+  };
+
+  const uploadAvatar = async (file: File) => {
+    if (!supabase || !['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) return showToast('Choose a JPG, PNG, or WebP under 5 MB');
+    setUpdatingProfile(true);
+    const path = `${me.id}/${crypto.randomUUID()}.${file.type.split('/')[1]}`;
+    const { error } = await supabase.storage.from('profile-avatars').upload(path, file, { contentType: file.type, upsert: false });
+    if (error) { setUpdatingProfile(false); return showToast(error.message); }
+    const { data } = await supabase.storage.from('profile-avatars').createSignedUrl(path, 60 * 60 * 24 * 30);
+    const { error: profileErr } = await supabase.rpc('set_my_avatar', { new_path: path, new_url: data?.signedUrl ?? null });
+    setUpdatingProfile(false);
+    if (profileErr) return showToast(profileErr.message);
+    onProfileUpdated({ ...me, avatar_path: path, avatar_url: data?.signedUrl ?? null });
+    showToast('Profile photo updated');
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
@@ -120,6 +149,13 @@ export default function SettingsSheet({ me, settings, onChange, onSignOut, onClo
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        <section className="space-y-2">
+          <p className="text-xs font-medium text-slate-400 uppercase tracking-wider">Profile</p>
+          <div className="flex gap-2"><input value={newUsername} maxLength={24} onChange={(e) => setNewUsername(e.target.value)} className="min-w-0 flex-1 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm" /><button type="button" disabled={updatingProfile || newUsername.trim() === me.username} onClick={() => void updateUsername()} className="px-3 rounded-lg bg-accent-600 disabled:opacity-40 text-xs font-medium">Save</button></div>
+          <input ref={avatarRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => { const file=e.target.files?.[0]; if(file) void uploadAvatar(file); e.target.value=''; }} className="hidden" />
+          <button type="button" disabled={updatingProfile} onClick={() => avatarRef.current?.click()} className="w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm"><Camera className="w-4 h-4" /> Change profile photo</button>
+        </section>
 
         <div>
           <p className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">Accent colour</p>

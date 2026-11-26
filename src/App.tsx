@@ -264,6 +264,7 @@ export default function App() {
           me={me}
           settings={settings}
           onChange={updateSettings}
+          onProfileUpdated={setMe}
           onSignOut={handleSignOut}
           onClose={() => setShowSettings(false)}
           showToast={showToast}

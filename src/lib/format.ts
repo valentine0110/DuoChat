@@ -59,6 +59,7 @@ export function previewOf(m: Message | null | undefined): string {
   if (m.is_view_once && !m.viewed_at) return '📷 View-once photo';
   if (m.is_view_once && m.viewed_at && !m.image_path && !m.image_url) return '📷 Photo opened';
   if (m.audio_path || m.audio_url) return m.text ? `🎙️ ${m.text}` : '🎙️ Voice message';
+  if (m.file_path || m.file_url) return `📎 ${m.file_name || 'File'}`;
   if (m.image_path || m.image_url) return m.text ? `📷 ${m.text}` : '📷 Photo';
   return m.text;
 }

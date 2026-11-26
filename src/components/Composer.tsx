@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { EyeOff, ImagePlus, Mic, Reply, Send, Square, X } from 'lucide-react';
-import { ALLOWED_IMAGE_TYPES, prepareImage, validateImage } from '../lib/image';
+import { EyeOff, ImagePlus, Mic, Paperclip, Reply, Send, Square, Sticker, X } from 'lucide-react';
+import { ALLOWED_FILE_TYPES, ALLOWED_IMAGE_TYPES, prepareImage, validateAttachment, validateImage } from '../lib/image';
 import { previewOf } from '../lib/format';
 import type { OutgoingMessage } from '../hooks/useConversation';
 import type { Message } from '../types/chat';
@@ -29,10 +29,13 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<PendingImage | null>(null);
   const [voice, setVoice] = useState<PendingVoice | null>(null);
+  const [attachment, setAttachment] = useState<PendingImage | null>(null);
+  const [stickersOpen, setStickersOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [viewOnce, setViewOnce] = useState(false);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const attachmentRef = useRef<HTMLInputElement | null>(null);
   const pendingUrlRef = useRef<string | null>(null);
   const voiceUrlRef = useRef<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -77,6 +80,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const clearVoice = useCallback(() => {
     setVoice((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null; });
   }, []);
+  const clearAttachment = useCallback(() => setAttachment((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null; }), []);
 
   const attach = useCallback(
     async (file: File) => {
@@ -95,9 +99,17 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
         return { file: prepared, url: URL.createObjectURL(prepared) };
       });
       clearVoice();
+      clearAttachment();
     },
-    [clearVoice, onError]
+    [clearAttachment, clearVoice, onError]
   );
+
+  const attachFile = (file: File) => {
+    const problem = validateAttachment(file);
+    if (problem) return onError(problem);
+    clearPending(); clearVoice();
+    setAttachment((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { file, url: URL.createObjectURL(file) }; });
+  };
 
   const startRecording = async () => {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
@@ -165,16 +177,17 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
 
   const submit = () => {
     const text = draft.trim();
-    if (!text && !pending && !voice) return;
-    onSend({ text, file: pending?.file ?? null, voice: voice ? { file: voice.file, durationMs: voice.durationMs } : null, viewOnce: Boolean(pending && viewOnce), replyTo });
+    if (!text && !pending && !voice && !attachment) return;
+    onSend({ text, file: pending?.file ?? null, voice: voice ? { file: voice.file, durationMs: voice.durationMs } : null, attachment: attachment?.file ?? null, viewOnce: Boolean(pending && viewOnce), replyTo });
     setDraft('');
     clearPending();
     clearVoice();
+    clearAttachment();
     onCancelReply();
     textRef.current?.focus();
   };
 
-  const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice);
+  const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice) || Boolean(attachment);
 
   return (
     <footer className="px-3 pt-3 sm:px-4 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/95 backdrop-blur border-t border-slate-800">
@@ -219,6 +232,12 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           <button type="button" onClick={clearVoice} aria-label="Remove voice message" className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200"><X className="w-4 h-4" /></button>
         </div>
       )}
+      {attachment && (
+        <div className="mb-2.5 flex items-center gap-3 p-2 rounded-xl bg-slate-800/70 border border-slate-700">
+          <Paperclip className="w-5 h-5 text-accent-300" /><div className="min-w-0 flex-1"><p className="text-xs font-medium truncate">{attachment.file.name}</p><p className="text-[11px] text-slate-400">{(attachment.file.size / 1024 / 1024).toFixed(1)} MB · caption is optional</p></div>
+          <button type="button" onClick={clearAttachment} aria-label="Remove file" className="p-1.5 rounded-lg bg-slate-700"><X className="w-4 h-4" /></button>
+        </div>
+      )}
 
       {replyTo && (
         <div className="mb-2 flex items-center gap-2 rounded-xl border border-accent-500/40 bg-accent-950/40 px-3 py-2">
@@ -251,6 +270,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           }}
           className="hidden"
         />
+        <input ref={attachmentRef} type="file" accept={ALLOWED_FILE_TYPES.join(',')} onChange={(e) => { const file = e.target.files?.[0]; if (file) attachFile(file); e.target.value = ''; }} className="hidden" />
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
@@ -260,6 +280,11 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
         >
           <ImagePlus className="w-5 h-5" />
         </button>
+        <button type="button" onClick={() => attachmentRef.current?.click()} aria-label="Send a file" title="Send file" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"><Paperclip className="w-5 h-5" /></button>
+        <div className="relative">
+          <button type="button" onClick={() => setStickersOpen((v) => !v)} aria-label="Send sticker" title="Send sticker" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"><Sticker className="w-5 h-5" /></button>
+          {stickersOpen && <div className="absolute bottom-12 left-0 z-30 grid grid-cols-4 gap-1 w-44 p-2 rounded-xl bg-slate-800 border border-slate-700 shadow-xl">{['💖','🔥','😂','🥳','🙌','😎','✨','🎉','💯','🫶','🥹','🤩'].map((s) => <button key={s} type="button" onClick={() => { setDraft(s); setStickersOpen(false); textRef.current?.focus(); }} className="p-2 text-2xl hover:bg-slate-700 rounded-lg">{s}</button>)}</div>}
+        </div>
         <button
           type="button"
           onClick={recording ? stopRecording : () => void startRecording()}

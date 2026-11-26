@@ -9,6 +9,8 @@ export interface Profile {
   friend_code: string;
   created_at: string;
   is_admin?: boolean;
+  avatar_url?: string | null;
+  avatar_path?: string | null;
 }
 
 export interface Conversation {
@@ -31,6 +33,11 @@ export interface Message {
   audio_url?: string | null;
   audio_path?: string | null;
   audio_duration_ms?: number | null;
+  file_url?: string | null;
+  file_path?: string | null;
+  file_name?: string | null;
+  file_type?: string | null;
+  file_size?: number | null;
   reactions: ReactionMap;
   is_edited: boolean;
   edited_at: string | null;

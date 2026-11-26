@@ -5,6 +5,8 @@
 - **Chats**: real-time messages, reply to a message (tap the quote to jump to the original), any-Unicode-emoji reactions
   (double-click / double-tap a message for ❤️), edit, delete, multi-select delete, clear chat
 - **Photos & voice**: send photos from the button, paste, or drag & drop; record and preview voice messages; big photos are resized in the browser;
+- **Files & sharing**: private PDFs, documents, presentations, GIFs, and videos up to 25 MB; sticker picker
+- **Profiles & safety**: change your username, add a profile photo, and privately block a contact
   tap to view full size; **view-once** photos (hidden until tapped, destroyed after viewing)
 - **Presence**: online status and a typing indicator
 - **Receipts**: ✓ sent · ✓✓ delivered (as soon as it reaches their device) · blue ✓✓ read (only while their tab is visible)
