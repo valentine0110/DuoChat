@@ -190,7 +190,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice) || Boolean(attachment);
 
   return (
-    <footer className="px-3 pt-3 sm:px-4 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/95 backdrop-blur border-t border-slate-800">
+    <footer className="px-3 pt-3 sm:px-5 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/95 backdrop-blur-xl border-t border-slate-800">
       {pending && (
         <div className="mb-2.5 flex items-center gap-3 p-2 rounded-xl bg-slate-800/70 border border-slate-700">
           <img src={pending.url} alt="Selected photo preview" className="w-14 h-14 rounded-lg object-cover" />
@@ -257,7 +257,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           e.preventDefault();
           submit();
         }}
-        className="flex items-end gap-2"
+        className="flex items-end gap-1.5 sm:gap-2"
       >
         <input
           ref={fileRef}
@@ -276,13 +276,13 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           onClick={() => fileRef.current?.click()}
           aria-label="Send a photo"
           title="Send a photo"
-          className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"
+          className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition active:scale-95"
         >
           <ImagePlus className="w-5 h-5" />
         </button>
-        <button type="button" onClick={() => attachmentRef.current?.click()} aria-label="Send a file" title="Send file" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"><Paperclip className="w-5 h-5" /></button>
+        <button type="button" onClick={() => attachmentRef.current?.click()} aria-label="Send a file" title="Send file" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition active:scale-95"><Paperclip className="w-5 h-5" /></button>
         <div className="relative">
-          <button type="button" onClick={() => setStickersOpen((v) => !v)} aria-label="Send sticker" title="Send sticker" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"><Sticker className="w-5 h-5" /></button>
+          <button type="button" onClick={() => setStickersOpen((v) => !v)} aria-label="Send sticker" title="Send sticker" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition active:scale-95"><Sticker className="w-5 h-5" /></button>
           {stickersOpen && <div className="absolute bottom-12 left-0 z-30 grid grid-cols-4 gap-1 w-44 p-2 rounded-xl bg-slate-800 border border-slate-700 shadow-xl">{['💖','🔥','😂','🥳','🙌','😎','✨','🎉','💯','🫶','🥹','🤩'].map((s) => <button key={s} type="button" onClick={() => { setDraft(s); setStickersOpen(false); textRef.current?.focus(); }} className="p-2 text-2xl hover:bg-slate-700 rounded-lg">{s}</button>)}</div>}
         </div>
         <button
@@ -290,7 +290,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           onClick={recording ? stopRecording : () => void startRecording()}
           aria-label={recording ? 'Stop recording voice message' : 'Record a voice message'}
           title={recording ? 'Stop recording' : 'Record a voice message'}
-          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border ${recording ? 'bg-rose-600 border-rose-500 text-white animate-pulse' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'}`}
+          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition active:scale-95 ${recording ? 'bg-rose-600 border-rose-500 text-white animate-pulse' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'}`}
         >
           {recording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
         </button>

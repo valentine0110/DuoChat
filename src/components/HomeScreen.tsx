@@ -86,9 +86,9 @@ export default function HomeScreen(p: Props) {
   };
 
   return (
-    <div className="min-h-[100dvh] text-slate-100 flex items-start sm:items-center justify-center sm:p-4">
-      <div className="app-surface w-full sm:max-w-lg min-h-[100dvh] sm:min-h-0 bg-slate-900/95 sm:border border-slate-700/60 sm:rounded-[1.75rem] overflow-hidden">
-        <header className="px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] border-b border-slate-800/80 bg-slate-900/70 flex items-center gap-3">
+    <div className="min-h-[100dvh] text-slate-100 flex items-start sm:items-center justify-center sm:p-6 lg:p-8">
+      <div className="app-surface w-full sm:max-w-xl min-h-[100dvh] sm:min-h-0 sm:max-h-[88dvh] sm:border border-slate-700/60 sm:rounded-[1.75rem] overflow-hidden flex flex-col">
+        <header className="px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] border-b border-slate-800/80 bg-slate-900/80 backdrop-blur-xl flex items-center gap-3">
           <Avatar name={me.username} url={me.avatar_url} size="lg" />
           <div className="min-w-0 flex-1">
             <h1 className="text-lg font-bold tracking-tight truncate">@{me.username}</h1>
@@ -123,15 +123,15 @@ export default function HomeScreen(p: Props) {
           </button>
         </header>
 
-        <div className="p-5 sm:p-6 space-y-7">
+        <div className="soft-scroll flex-1 overflow-y-auto p-5 sm:p-6 space-y-7">
           <section className="space-y-2" aria-label="Chats">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-medium text-slate-400 uppercase tracking-wider">Chats</h2>
+              <h2 className="text-[11px] font-semibold text-slate-500 uppercase tracking-[0.14em]">Chats</h2>
               {!showAdd && (
                 <button
                   type="button"
                   onClick={() => setAdding(true)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-accent-300 hover:text-accent-200"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 -mr-1 rounded-lg text-xs font-semibold text-accent-200 hover:bg-accent-500/10 hover:text-accent-100 transition"
                 >
                   <Plus className="w-3.5 h-3.5" /> New chat
                 </button>
@@ -143,10 +143,11 @@ export default function HomeScreen(p: Props) {
                 <Loader2 className="w-5 h-5 animate-spin" aria-label="Loading chats" />
               </div>
             ) : chats.length === 0 ? (
-              <p className="text-xs text-slate-500 py-5 text-center border border-dashed border-slate-800 rounded-xl px-4">
-                No chats yet. Find your friend by username or code below, or save an invitation for a username that
-                hasn’t joined yet.
-              </p>
+              <div className="text-center border border-dashed border-slate-700/80 bg-slate-950/20 rounded-2xl px-6 py-9">
+                <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-2xl bg-accent-500/10 text-2xl">💬</div>
+                <p className="text-sm font-medium text-slate-300">No conversations yet</p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">Find a friend by username or code to start a private chat.</p>
+              </div>
             ) : (
               <ul className="space-y-1.5">
                 {chats.map((c) => {
@@ -157,12 +158,12 @@ export default function HomeScreen(p: Props) {
                       <button
                         type="button"
                         onClick={() => p.onOpen(c)}
-                        className="w-full flex items-center gap-3 p-3.5 rounded-2xl bg-slate-800/45 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-left transition-all hover:-translate-y-px"
+                        className="w-full flex items-center gap-3 p-3.5 rounded-2xl bg-slate-800/45 hover:bg-slate-800/90 border border-slate-800 hover:border-slate-600/80 text-left transition-all duration-200 hover:-translate-y-px hover:shadow-lg hover:shadow-slate-950/25"
                       >
                       <Avatar name={name} url={c.partner?.avatar_url} size="lg" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-baseline justify-between gap-2">
-                            <p className="text-sm font-medium truncate">@{name}</p>
+                            <p className="text-sm font-semibold tracking-tight truncate">@{name}</p>
                             {last && (
                               <span className={`text-[11px] shrink-0 ${c.unread ? 'text-accent-300' : 'text-slate-500'}`}>
                                 {listTime(last.created_at)}
@@ -195,7 +196,7 @@ export default function HomeScreen(p: Props) {
 
           {pending.length > 0 && (
             <section className="space-y-2" aria-label="Waiting for friends to join">
-              <h2 className="text-xs font-medium text-slate-400 uppercase tracking-wider">Waiting for them to join</h2>
+              <h2 className="text-[11px] font-semibold text-slate-500 uppercase tracking-[0.14em]">Waiting for them to join</h2>
               <ul className="space-y-1.5">
                 {pending.map((item) => (
                   <li
@@ -225,7 +226,7 @@ export default function HomeScreen(p: Props) {
           {showAdd && (
             <section className="space-y-3" aria-label="Find someone">
               <div className="flex items-center justify-between">
-                <h2 className="text-xs font-medium text-slate-400 uppercase tracking-wider">Find someone</h2>
+                <h2 className="text-[11px] font-semibold text-slate-500 uppercase tracking-[0.14em]">Find someone</h2>
                 {adding && chats.length > 0 && (
                   <button
                     type="button"
@@ -268,13 +269,13 @@ export default function HomeScreen(p: Props) {
                     }}
                     placeholder="Username or code, e.g. sam or A7F92C"
                     aria-label="Username or friend code"
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-accent-500"
+                    className="w-full pl-9 pr-3.5 py-3 rounded-xl bg-slate-950/50 border border-slate-700 text-base sm:text-sm placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-accent-500 focus:border-transparent transition"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={searching || !cleanQuery}
-                  className="px-4 py-2.5 rounded-xl bg-accent-600 hover:bg-accent-500 disabled:opacity-50 text-white text-sm font-medium"
+                  className="px-4 py-2.5 rounded-xl bg-gradient-to-br from-accent-500 to-accent-700 hover:brightness-110 disabled:opacity-50 text-white text-sm font-semibold shadow-md shadow-accent-950/40 transition"
                 >
                   {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Search'}
                 </button>

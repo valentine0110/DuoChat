@@ -248,29 +248,21 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
       : null;
 
   return (
-    <div className="h-[100dvh] text-slate-100 flex items-center justify-center sm:p-4">
-      <div className="app-surface w-full sm:max-w-3xl h-full sm:h-[92dvh] sm:max-h-[860px] bg-slate-900/95 sm:border border-slate-700/60 sm:rounded-[1.75rem] flex flex-col overflow-hidden relative">
-        <header className="px-3 sm:px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] bg-slate-900/90 backdrop-blur border-b border-slate-800 flex items-center justify-between gap-2">
+    <div className="h-[100dvh] text-slate-100 flex items-center justify-center sm:p-6 lg:p-8">
+      <div className="app-surface w-full sm:max-w-4xl h-full sm:h-[90dvh] sm:max-h-[900px] sm:border border-slate-700/60 sm:rounded-[1.75rem] flex flex-col overflow-hidden relative">
+        <header className="px-3 sm:px-5 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] bg-slate-900/90 backdrop-blur-xl border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setConfirm({ kind: 'block' })}
-              aria-label={`Block @${partnerName}`}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-slate-300"
-            >
-              <ShieldBan className="w-4 h-4" />
-            </button>
             <button
               type="button"
               onClick={onBack}
               aria-label="Back to chats"
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 shrink-0"
+              className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 shrink-0 transition"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <Avatar name={partnerName} url={partner?.avatar_url} online={chat.partnerOnline} />
             <div className="min-w-0">
-              <h1 className="font-bold tracking-tight text-base truncate">@{partnerName}</h1>
+              <h1 className="font-semibold tracking-tight text-base truncate">@{partnerName}</h1>
               <p className={`text-xs ${status.color}`} aria-live="polite">
                 {status.text}
               </p>
@@ -280,10 +272,19 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => setConfirm({ kind: 'block' })}
+              aria-label={`Block @${partnerName}`}
+              title={`Block @${partnerName}`}
+              className="inline-flex p-2.5 rounded-xl bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-slate-400 hover:text-rose-300 transition"
+            >
+              <ShieldBan className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => (selectionMode ? leaveSelection() : (closePopovers(), setSelectionMode(true)))}
               disabled={messages.length === 0}
               aria-label={selectionMode ? 'Done selecting' : 'Select messages'}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium border ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-semibold border transition ${
                 selectionMode
                   ? 'bg-accent-600 border-accent-500 text-white'
                   : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200 disabled:opacity-40'
@@ -297,7 +298,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
               onClick={() => setConfirm({ kind: 'clear' })}
               disabled={messages.length === 0}
               aria-label="Clear chat"
-              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-slate-300 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-slate-300 disabled:opacity-40 transition"
             >
               <Eraser className="w-4 h-4" />
               <span className="hidden sm:inline">Clear</span>
@@ -306,7 +307,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
               type="button"
               onClick={onOpenSettings}
               aria-label="Settings"
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+              className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"
             >
               <SettingsIcon className="w-4 h-4" />
             </button>
@@ -364,15 +365,15 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
             ref={listRef}
             onClick={closePopovers}
             onScroll={handleScroll}
-            className="absolute inset-0 overflow-y-auto px-3 sm:px-4 pt-10 pb-4"
+            className="chat-canvas soft-scroll absolute inset-0 overflow-y-auto px-3 sm:px-6 pt-8 pb-5"
           >
             {chat.loading ? (
               <p className="text-center text-xs text-slate-400 py-10">Loading messages…</p>
             ) : messages.length === 0 ? (
-              <div className="text-center py-16 px-6">
-                <div className="text-4xl mb-3">👋</div>
-                <p className="text-sm text-slate-300">No messages with @{partnerName} yet.</p>
-                <p className="text-xs text-slate-500 mt-1">Say hello!</p>
+              <div className="text-center py-20 px-6">
+                <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-3xl bg-accent-500/10 text-3xl">👋</div>
+                <p className="text-sm font-semibold text-slate-200">Start the conversation</p>
+                <p className="text-xs text-slate-500 mt-1">Send a message to @{partnerName}.</p>
               </div>
             ) : (
               <>

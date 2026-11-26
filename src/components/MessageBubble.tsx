@@ -102,7 +102,7 @@ export default function MessageBubble(p: Props) {
         </div>
       )}
 
-      <div className={`flex flex-col max-w-[80%] sm:max-w-[70%] ${isOwn ? 'items-end' : 'items-start'}`}>
+      <div className={`flex flex-col max-w-[84%] sm:max-w-[72%] lg:max-w-[64%] ${isOwn ? 'items-end' : 'items-start'}`}>
         <div className="relative">
           {canAct && (
             <div
@@ -111,7 +111,7 @@ export default function MessageBubble(p: Props) {
               }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center gap-0.5 bg-slate-800 border border-slate-700 rounded-full px-1.5 py-0.5 shadow-xl animate-pop">
+              <div className="flex items-center gap-0.5 bg-slate-900/95 backdrop-blur border border-slate-600 rounded-2xl px-1.5 py-1 shadow-2xl animate-pop">
                 {p.pickerOpen ? (
                   <EmojiPicker onSelect={(emoji) => p.onReact(msg.id, emoji)} />
                 ) : (
@@ -148,7 +148,7 @@ export default function MessageBubble(p: Props) {
               p.onTap(msg.id);
             }}
             onDoubleClick={() => canAct && p.onReact(msg.id, '❤️')}
-            className={`relative rounded-2xl text-[15px] sm:text-sm leading-relaxed animate-pop ${bubbleStyle} ${corner} ${
+            className={`relative rounded-[1.25rem] text-[15px] sm:text-sm leading-relaxed animate-pop ${bubbleStyle} ${corner} ${
               msg.status === 'sending' ? 'opacity-70' : ''
             } ${msg.status === 'failed' ? 'ring-1 ring-rose-500' : ''}`}
           >
@@ -278,7 +278,7 @@ export default function MessageBubble(p: Props) {
                     if (!p.selectionMode) p.onReact(msg.id, emoji);
                   }}
                   title={users.map((u) => `@${u}`).join(', ')}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border transition-colors ${
                     mine
                       ? 'bg-accent-600/30 border-accent-500 text-accent-200'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
