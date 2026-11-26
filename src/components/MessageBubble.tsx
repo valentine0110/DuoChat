@@ -79,7 +79,7 @@ export default function MessageBubble(p: Props) {
   const bubbleStyle = emojiOnly
     ? 'bg-transparent px-1 py-0'
     : isOwn
-    ? 'bg-gradient-to-br from-accent-500 to-accent-700 text-white px-3.5 py-2.5 shadow-md shadow-accent-950/30'
+    ? 'bg-accent-600 text-white px-3.5 py-2.5 shadow-sm shadow-accent-950/40'
     : 'bg-slate-800/95 text-slate-100 border border-slate-700 px-3.5 py-2.5 shadow-sm';
 
   return (

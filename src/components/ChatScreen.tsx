@@ -18,6 +18,7 @@ import Composer from './Composer';
 import ConfirmModal from './ConfirmModal';
 import Lightbox from './Lightbox';
 import MessageBubble from './MessageBubble';
+import ProfileSheet from './ProfileSheet';
 import { useConversation } from '../hooks/useConversation';
 import { useOnline } from '../hooks/useOnline';
 import { GROUP_GAP_MS, dayLabel, isSameDay, timestampOf } from '../lib/format';
@@ -55,6 +56,7 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
   const [pickerId, setPickerId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [showProfile, setShowProfile] = useState(false);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [unseen, setUnseen] = useState(0);
   const [atBottom, setAtBottom] = useState(true);
@@ -260,13 +262,21 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <Avatar name={partnerName} url={partner?.avatar_url} online={chat.partnerOnline} />
-            <div className="min-w-0">
-              <h1 className="font-semibold tracking-tight text-base truncate">@{partnerName}</h1>
-              <p className={`text-xs ${status.color}`} aria-live="polite">
-                {status.text}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => partner && setShowProfile(true)}
+              disabled={!partner}
+              aria-label={`View @${partnerName}'s profile`}
+              className="-ml-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 text-left transition hover:bg-slate-800/80 disabled:cursor-default"
+            >
+              <Avatar name={partnerName} url={partner?.avatar_url} online={chat.partnerOnline} />
+              <div className="min-w-0">
+                <h1 className="text-base font-semibold tracking-tight truncate">@{partnerName}</h1>
+                <p className={`text-xs ${status.color}`} aria-live="polite">
+                  {status.text}
+                </p>
+              </div>
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -524,6 +534,10 @@ export default function ChatScreen({ me, conversation, onBack, onOpenSettings, s
             note={lightbox.viewOnce ? 'View-once photo. It disappears for good when you close it.' : undefined}
             onClose={closeLightbox}
           />
+        )}
+
+        {showProfile && partner && (
+          <ProfileSheet profile={partner} online={chat.partnerOnline} onClose={() => setShowProfile(false)} />
         )}
       </div>
     </div>

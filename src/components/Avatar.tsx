@@ -28,7 +28,7 @@ const SIZES = { sm: 'w-8 h-8 text-xs', md: 'w-10 h-10 text-sm', lg: 'w-12 h-12 t
 export default function Avatar({ name, url, size = 'md', online }: Props) {
   return (
     <div className="relative shrink-0">
-      <div className={`${SIZES[size]} ${colorFor(name)} overflow-hidden rounded-2xl flex items-center justify-center font-semibold text-white uppercase select-none shadow-lg shadow-black/20 ring-1 ring-white/20`} aria-hidden="true">
+      <div className={`${SIZES[size]} ${colorFor(name)} overflow-hidden rounded-full flex items-center justify-center font-semibold text-white uppercase select-none shadow-sm shadow-black/30 ring-1 ring-white/20`} aria-hidden="true">
         {url ? <img src={url} alt="" className="w-full h-full object-cover" /> : name.charAt(0) || '?'}
       </div>
       {online !== undefined && (

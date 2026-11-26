@@ -275,7 +275,7 @@ export default function HomeScreen(p: Props) {
                 <button
                   type="submit"
                   disabled={searching || !cleanQuery}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-br from-accent-500 to-accent-700 hover:brightness-110 disabled:opacity-50 text-white text-sm font-semibold shadow-md shadow-accent-950/40 transition"
+                  className="px-4 py-2.5 rounded-xl bg-accent-600 hover:bg-accent-500 disabled:opacity-50 text-white text-sm font-semibold shadow-sm shadow-accent-950/40 transition"
                 >
                   {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Search'}
                 </button>

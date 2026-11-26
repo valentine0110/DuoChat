@@ -322,7 +322,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           type="submit"
           disabled={!canSend}
           aria-label="Send"
-          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-xl bg-gradient-to-br from-accent-500 to-accent-700 hover:brightness-110 disabled:opacity-40 text-white text-sm font-semibold shadow-md shadow-accent-950/50 transition"
+          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-xl bg-accent-600 hover:bg-accent-500 disabled:opacity-40 text-white text-sm font-semibold shadow-sm shadow-accent-950/50 transition"
         >
           <Send className="w-4 h-4" />
           <span className="hidden sm:inline">Send</span>

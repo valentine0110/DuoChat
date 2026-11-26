@@ -23,7 +23,7 @@ export default function LoginScreen({ loading, error, onSubmit }: Props) {
         className="w-full max-w-md bg-slate-900/90 backdrop-blur-xl border border-slate-700/70 rounded-[1.75rem] p-6 sm:p-8 shadow-2xl space-y-5 animate-pop"
       >
         <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-accent-400 to-accent-700 shadow-lg shadow-accent-950/70 flex items-center justify-center ring-1 ring-white/20">
+          <div className="w-12 h-12 rounded-2xl bg-accent-600 shadow-md shadow-accent-950/60 flex items-center justify-center ring-1 ring-white/20">
             <MessageSquare className="w-5 h-5 text-white" />
           </div>
           <div>
@@ -88,7 +88,7 @@ export default function LoginScreen({ loading, error, onSubmit }: Props) {
         <button
           type="submit"
           disabled={loading || !name.trim() || !password}
-          className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-accent-600 to-accent-500 hover:brightness-110 disabled:opacity-50 text-white text-sm font-semibold shadow-lg shadow-accent-950/50 transition"
+          className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-accent-600 hover:bg-accent-500 disabled:opacity-50 text-white text-sm font-semibold shadow-md shadow-accent-950/50 transition"
         >
           {loading && <Loader2 className="w-4 h-4 animate-spin" />}
           {loading ? 'Connecting…' : create ? 'Create account' : 'Sign in'}
