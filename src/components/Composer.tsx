@@ -30,6 +30,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const [pending, setPending] = useState<PendingImage | null>(null);
   const [voice, setVoice] = useState<PendingVoice | null>(null);
   const [attachment, setAttachment] = useState<PendingImage | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [stickersOpen, setStickersOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [viewOnce, setViewOnce] = useState(false);
@@ -190,7 +191,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice) || Boolean(attachment);
 
   return (
-    <footer className="px-3 pt-3 sm:px-5 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/95 backdrop-blur-xl border-t border-slate-800">
+    <footer className="px-2.5 pt-3 sm:px-5 sm:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/95 backdrop-blur-xl border-t border-slate-800">
       {pending && (
         <div className="mb-2.5 flex items-center gap-3 p-2 rounded-xl bg-slate-800/70 border border-slate-700">
           <img src={pending.url} alt="Selected photo preview" className="w-14 h-14 rounded-lg object-cover" />
@@ -271,17 +272,42 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           className="hidden"
         />
         <input ref={attachmentRef} type="file" accept={ALLOWED_FILE_TYPES.join(',')} onChange={(e) => { const file = e.target.files?.[0]; if (file) attachFile(file); e.target.value = ''; }} className="hidden" />
+
+        <div className="relative sm:hidden">
+          <button
+            type="button"
+            onClick={() => { setToolsOpen((open) => !open); setStickersOpen(false); }}
+            aria-label="More message options"
+            aria-expanded={toolsOpen}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 transition active:scale-95"
+          >
+            <Paperclip className="h-5 w-5" />
+          </button>
+          {toolsOpen && (
+            <div className="absolute bottom-12 left-0 z-30 grid w-44 grid-cols-2 gap-1 rounded-xl border border-slate-700 bg-slate-800 p-1.5 shadow-xl">
+              <button type="button" onClick={() => { setToolsOpen(false); fileRef.current?.click(); }} className="rounded-lg px-2 py-2 text-xs text-slate-200 hover:bg-slate-700">Photo</button>
+              <button type="button" onClick={() => { setToolsOpen(false); attachmentRef.current?.click(); }} className="rounded-lg px-2 py-2 text-xs text-slate-200 hover:bg-slate-700">File</button>
+              <button type="button" onClick={() => { setToolsOpen(false); setStickersOpen(true); }} className="rounded-lg px-2 py-2 text-xs text-slate-200 hover:bg-slate-700">Sticker</button>
+              <button type="button" onClick={() => { setToolsOpen(false); void startRecording(); }} className="rounded-lg px-2 py-2 text-xs text-slate-200 hover:bg-slate-700">Voice</button>
+            </div>
+          )}
+          {stickersOpen && (
+            <div className="absolute bottom-12 left-0 z-30 grid w-44 grid-cols-4 gap-1 rounded-xl border border-slate-700 bg-slate-800 p-2 shadow-xl">
+              {['💖','🔥','😂','🥳','🙌','😎','✨','🎉','💯','🫶','🥹','🤩'].map((s) => <button key={s} type="button" onClick={() => { setDraft(s); setStickersOpen(false); textRef.current?.focus(); }} className="rounded-lg p-2 text-2xl hover:bg-slate-700">{s}</button>)}
+            </div>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
           aria-label="Send a photo"
           title="Send a photo"
-          className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition active:scale-95"
+          className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 transition active:scale-95 sm:inline-flex sm:hover:bg-slate-700"
         >
           <ImagePlus className="w-5 h-5" />
         </button>
-        <button type="button" onClick={() => attachmentRef.current?.click()} aria-label="Send a file" title="Send file" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition active:scale-95"><Paperclip className="w-5 h-5" /></button>
-        <div className="relative">
+        <button type="button" onClick={() => attachmentRef.current?.click()} aria-label="Send a file" title="Send file" className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 transition active:scale-95 sm:inline-flex sm:hover:bg-slate-700"><Paperclip className="w-5 h-5" /></button>
+        <div className="relative hidden sm:block">
           <button type="button" onClick={() => setStickersOpen((v) => !v)} aria-label="Send sticker" title="Send sticker" className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition active:scale-95"><Sticker className="w-5 h-5" /></button>
           {stickersOpen && <div className="absolute bottom-12 left-0 z-30 grid grid-cols-4 gap-1 w-44 p-2 rounded-xl bg-slate-800 border border-slate-700 shadow-xl">{['💖','🔥','😂','🥳','🙌','😎','✨','🎉','💯','🫶','🥹','🤩'].map((s) => <button key={s} type="button" onClick={() => { setDraft(s); setStickersOpen(false); textRef.current?.focus(); }} className="p-2 text-2xl hover:bg-slate-700 rounded-lg">{s}</button>)}</div>}
         </div>
@@ -290,7 +316,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           onClick={recording ? stopRecording : () => void startRecording()}
           aria-label={recording ? 'Stop recording voice message' : 'Record a voice message'}
           title={recording ? 'Stop recording' : 'Record a voice message'}
-          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition active:scale-95 ${recording ? 'bg-rose-600 border-rose-500 text-white animate-pulse' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'}`}
+          className={`hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 sm:inline-flex ${recording ? 'bg-rose-600 border-rose-500 text-white animate-pulse' : 'bg-slate-800 sm:hover:bg-slate-700 border-slate-700 text-slate-300'}`}
         >
           {recording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
         </button>
@@ -315,14 +341,14 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           placeholder={pending || voice ? 'Add a caption…' : placeholder}
           aria-label="Message"
           enterKeyHint={touchKeyboard ? 'enter' : 'send'}
-          className="flex-1 min-w-0 resize-none px-4 py-2.5 rounded-2xl bg-slate-950/45 border border-slate-700 text-base sm:text-sm leading-6 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-accent-500 focus:border-transparent max-h-36 transition"
+          className="min-w-0 flex-1 resize-none rounded-2xl border border-slate-700 bg-slate-950/45 px-3 py-2.5 text-base leading-6 placeholder:text-slate-500 transition focus:border-transparent focus:outline-none focus:ring-2 focus:ring-accent-500 sm:px-4 sm:text-sm"
         />
 
         <button
           type="submit"
           disabled={!canSend}
           aria-label="Send"
-          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-xl bg-accent-600 hover:bg-accent-500 disabled:opacity-40 text-white text-sm font-semibold shadow-sm shadow-accent-950/50 transition"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-600 text-sm font-semibold text-white shadow-sm shadow-accent-950/50 transition disabled:opacity-40 sm:w-auto sm:gap-1.5 sm:px-4 sm:hover:bg-accent-500"
         >
           <Send className="w-4 h-4" />
           <span className="hidden sm:inline">Send</span>
