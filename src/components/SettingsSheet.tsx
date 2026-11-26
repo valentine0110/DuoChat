@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BellOff, Camera, LogOut, Volume2, VolumeX, X } from 'lucide-react';
+import { Bell, BellOff, Camera, Loader2, LogOut, ShieldOff, Volume2, VolumeX, X } from 'lucide-react';
 import { usernameEmail } from '../lib/auth';
 import { ACCENTS } from '../hooks/useSettings';
 import { askNotificationPermission, notificationsSupported, playPing } from '../lib/notify';
@@ -64,6 +64,8 @@ export default function SettingsSheet({ me, settings, onChange, onProfileUpdated
   const [resetting, setResetting] = useState(false);
   const [newUsername, setNewUsername] = useState(me.username);
   const [updatingProfile, setUpdatingProfile] = useState(false);
+  const [blocked, setBlocked] = useState<Profile[]>([]);
+  const [loadingBlocked, setLoadingBlocked] = useState(true);
   const avatarRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -72,6 +74,14 @@ export default function SettingsSheet({ me, settings, onChange, onProfileUpdated
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    void supabase.rpc('my_blocked_profiles').then(({ data, error }) => {
+      if (!error) setBlocked((data ?? []) as Profile[]);
+      setLoadingBlocked(false);
+    });
+  }, []);
 
   const toggleNotifications = async () => {
     if (settings.notifications) {
@@ -103,9 +113,21 @@ export default function SettingsSheet({ me, settings, onChange, onProfileUpdated
     setUpdatingProfile(true);
     const { data, error } = await supabase.functions.invoke('update-username', { body: { username: newUsername.trim(), email: usernameEmail(newUsername) } });
     setUpdatingProfile(false);
-    if (error) return showToast(error.message || 'Could not update username');
+    if (error) {
+      const detail = /FunctionsFetchError|Failed to fetch|not found/i.test(error.message)
+        ? 'Username service is not deployed yet. Ask the site admin to deploy update-username.'
+        : error.message || 'Could not update username';
+      return showToast(detail);
+    }
     onProfileUpdated({ ...me, username: data.username });
     showToast('Username updated');
+  };
+
+  const unblock = async (profile: Profile) => {
+    if (!supabase) return;
+    const { error } = await supabase.rpc('unblock_user', { target: profile.id });
+    if (error) showToast(error.message);
+    else { setBlocked((items) => items.filter((item) => item.id !== profile.id)); showToast(`Unblocked @${profile.username}`); }
   };
 
   const uploadAvatar = async (file: File) => {
@@ -155,6 +177,13 @@ export default function SettingsSheet({ me, settings, onChange, onProfileUpdated
           <div className="flex gap-2"><input value={newUsername} maxLength={24} onChange={(e) => setNewUsername(e.target.value)} className="min-w-0 flex-1 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm" /><button type="button" disabled={updatingProfile || newUsername.trim() === me.username} onClick={() => void updateUsername()} className="px-3 rounded-lg bg-accent-600 disabled:opacity-40 text-xs font-medium">Save</button></div>
           <input ref={avatarRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => { const file=e.target.files?.[0]; if(file) void uploadAvatar(file); e.target.value=''; }} className="hidden" />
           <button type="button" disabled={updatingProfile} onClick={() => avatarRef.current?.click()} className="w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm"><Camera className="w-4 h-4" /> Change profile photo</button>
+        </section>
+
+        <section className="space-y-2">
+          <div className="flex items-center justify-between"><p className="text-xs font-medium text-slate-400 uppercase tracking-wider">Blocked contacts</p>{loadingBlocked && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />}</div>
+          {blocked.length === 0 && !loadingBlocked ? <p className="rounded-xl bg-slate-800/50 border border-slate-700/70 px-3 py-2.5 text-xs text-slate-500">No blocked contacts.</p> : (
+            <div className="space-y-1.5">{blocked.map((profile) => <div key={profile.id} className="flex items-center gap-2 rounded-xl bg-slate-800/60 border border-slate-700/70 p-2.5"><span className="min-w-0 flex-1 text-sm font-medium truncate">@{profile.username}</span><button type="button" onClick={() => void unblock(profile)} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-slate-100"><ShieldOff className="w-3.5 h-3.5" /> Unblock</button></div>)}</div>
+          )}
         </section>
 
         <div>

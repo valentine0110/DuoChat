@@ -7,6 +7,7 @@
    1. `01_setup (1).sql` — the complete secure DuoChat setup: conversations, media, voice, view-once, reactions, and policies
    2. `02_migrate_legacy_accounts (1).sql` — only needed for accounts/chats created before password login
    3. `16_attachments_profiles_and_blocks.sql` — files, videos/GIFs, profile photos, username changes, and private blocking
+   4. `17_contact_controls_and_delete_repair.sql` — unblock list and reliable selected-message/clear-chat deletion
 5. Create your own account in DuoChat, then make it the admin in the SQL editor:
    ```sql
    update public.profiles set is_admin = true where username = 'your_username';
