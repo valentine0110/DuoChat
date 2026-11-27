@@ -625,7 +625,8 @@ begin
 end;
 $$;
 
-create or replace function public.mark_messages_read(target_message_ids uuid[])
+drop function if exists public.mark_messages_read(uuid[]);
+create function public.mark_messages_read(target_ids uuid[])
 returns integer language plpgsql security definer set search_path = public
 as $$
 declare
@@ -635,7 +636,7 @@ begin
   update public.messages m
   set delivered_at = coalesce(m.delivered_at, stamp),
       read_at      = stamp
-  where m.id = any(target_message_ids)
+  where m.id = any(target_ids)
     and public.is_conversation_member(m.conversation_id)
     and m.sender_id <> auth.uid()
     and m.read_at is null;
@@ -849,22 +850,22 @@ alter table public.conversations replica identity full;
 do $$
 begin
   alter publication supabase_realtime add table public.conversations;
-exception when duplicate_object then null;
+exception when duplicate_object or sqlstate '55000' then null;
 end $$;
 do $$
 begin
   alter publication supabase_realtime add table public.messages;
-exception when duplicate_object then null;
+exception when duplicate_object or sqlstate '55000' then null;
 end $$;
 do $$
 begin
   alter publication supabase_realtime add table public.pending_chats;
-exception when duplicate_object then null;
+exception when duplicate_object or sqlstate '55000' then null;
 end $$;
 do $$
 begin
   alter publication supabase_realtime add table public.profiles;
-exception when duplicate_object then null;
+exception when duplicate_object or sqlstate '55000' then null;
 end $$;
 
 
