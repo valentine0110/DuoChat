@@ -1,12 +1,12 @@
 const PALETTE = [
-  'bg-rose-500',
-  'bg-orange-500',
-  'bg-amber-500',
-  'bg-emerald-500',
-  'bg-teal-500',
-  'bg-sky-500',
-  'bg-violet-500',
-  'bg-pink-500',
+  'bg-rose-600',
+  'bg-orange-600',
+  'bg-amber-600',
+  'bg-emerald-600',
+  'bg-teal-600',
+  'bg-sky-600',
+  'bg-violet-600',
+  'bg-pink-600',
 ];
 
 const colorFor = (name: string) => {
@@ -18,23 +18,38 @@ const colorFor = (name: string) => {
 interface Props {
   name: string;
   url?: string | null;
-  size?: 'sm' | 'md' | 'lg';
-  /** Shows a green dot when true, nothing when undefined. */
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  /** Shows a green dot when true, grey when false, nothing when undefined. */
   online?: boolean;
 }
 
-const SIZES = { sm: 'w-8 h-8 text-xs', md: 'w-10 h-10 text-sm', lg: 'w-12 h-12 text-base' };
+const SIZES = {
+  sm: 'w-8 h-8 text-xs',
+  md: 'w-10 h-10 text-sm',
+  lg: 'w-12 h-12 text-base',
+  xl: 'w-20 h-20 text-2xl',
+};
+
+const DOT_SIZES = {
+  sm: 'w-2.5 h-2.5',
+  md: 'w-3 h-3',
+  lg: 'w-3.5 h-3.5',
+  xl: 'w-4 h-4',
+};
 
 export default function Avatar({ name, url, size = 'md', online }: Props) {
   return (
     <div className="relative shrink-0">
-      <div className={`${SIZES[size]} ${colorFor(name)} overflow-hidden rounded-full flex items-center justify-center font-semibold text-white uppercase select-none shadow-sm shadow-black/30 ring-1 ring-white/20`} aria-hidden="true">
+      <div
+        className={`${SIZES[size]} ${colorFor(name)} overflow-hidden rounded-full flex items-center justify-center font-semibold text-white uppercase select-none shadow-sm ring-2 ring-surface`}
+        aria-hidden="true"
+      >
         {url ? <img src={url} alt="" className="w-full h-full object-cover" /> : name.charAt(0) || '?'}
       </div>
       {online !== undefined && (
         <span
-          className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-slate-900 ${
-            online ? 'bg-emerald-400' : 'bg-slate-600'
+          className={`absolute -bottom-0.5 -right-0.5 ${DOT_SIZES[size]} rounded-full border-2 border-surface ${
+            online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
           }`}
         />
       )}

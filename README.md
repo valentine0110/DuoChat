@@ -15,11 +15,13 @@
 - **Chat list**: last message, time and unread badge; the tab title and app icon show the unread count
 - **Notifications & sound** (optional, in Settings) when a message arrives while you're away
 - **Installable**: add it to your phone's home screen (PWA) and it opens like a normal app
-- **Accent colour** picker, works well on phones (full-screen, safe-area aware, tap a message for its actions)
-- Friend code + username search, and invitations for usernames that haven't joined yet
+- **Themes & contrast**: automatic Light (bright white) and high-contrast Dark mode synced with your device, plus accent colours
+- **Dedicated profiles**: customizable display name, status, bio, banner theme, profile photo, copyable friend code, and shared media/files tabs
+- **Chat management**: remove chats cleanly from your list, search inside conversations, pin messages, and forward messages
+- **Safety & reliability**: unified Supabase scripts, auto-confirmed username accounts, and private blocking
 
 ## Quick start
-1. Follow `supabase/README.md` and run every SQL file, in order, in the Supabase SQL Editor.
+1. Follow `supabase/README.md` and run `supabase/01_setup.sql` (plus `02_legacy_repair.sql` only if migrating older accounts) in the Supabase SQL Editor.
 2. Copy `.env.example` to `.env` and add your `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 3. ```bash
    npm install
@@ -40,16 +42,12 @@ If you use a custom Supabase domain, add it to `connect-src` and `img-src` there
 
 ## Project layout
 ```
-src/App.tsx                     sign-in, navigation, notifications
-src/components/                 LoginScreen, HomeScreen, ChatScreen, MessageBubble, Composer, SettingsSheet, ...
-src/hooks/useConversation.ts    messages, paging, realtime, presence/typing, sending, reactions, view-once
-src/hooks/useChatList.ts        chat list, unread counts, invitations, delivery receipts
-src/lib/                        helpers (image resizing, formatting, notifications)
+src/App.tsx                     sign-in, responsive panes, navigation, notifications
+src/components/                 LoginScreen, HomeScreen, ChatScreen, MessageBubble, Composer, ProfileSheet, SettingsSheet, ...
+src/hooks/useConversation.ts    messages, paging, realtime, presence/typing, pinning, sending, reactions, view-once
+src/hooks/useChatList.ts        chat list, unread counts, chat removal, invitations, delivery receipts
+src/lib/                        helpers (image/audio processing, auth, formatting, notifications)
 public/                         PWA manifest, service worker, icons, Cloudflare headers
-supabase/                       numbered SQL setup scripts
+supabase/                       01_setup.sql, 02_legacy_repair.sql, Edge Functions
 ```
 
-## Important security note
-Run `07_secure_auth_voice.sql`, then `08_migrate_existing_accounts.sql`, and follow `supabase/README.md` before deploying.
-The migration preserves existing chats and makes each existing username its first password.
-# DuoChat

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import { extensionFor, extensionForAudio } from '../lib/image';
+import { extensionFor, extensionForAudio, normalizeAudioMime } from '../lib/image';
 import { timestampOf } from '../lib/format';
 import type { Conversation, Message, Profile, ReactionMap } from '../types/chat';
 
@@ -94,6 +94,8 @@ export function useConversation(conversation: Conversation, me: Profile) {
   const [error, setError] = useState<string | null>(null);
   const [partnerOnline, setPartnerOnline] = useState(false);
   const [partnerTyping, setPartnerTyping] = useState(false);
+  const [pinnedMessageId, setPinnedMessageId] = useState<string | null>(conversation.pinned_message_id ?? null);
+  const [pinnedRemote, setPinnedRemote] = useState<Message | null>(null);
 
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
@@ -105,6 +107,35 @@ export function useConversation(conversation: Conversation, me: Profile) {
   const markingRef = useRef(new Set<string>());
   const outbox = useRef(new Map<string, OutboxEntry>());
   const previews = useRef(new Map<string, string>());
+  const voicePreviews = useRef(new Map<string, string>());
+  const filePreviews = useRef(new Map<string, string>());
+
+  useEffect(() => {
+    setPinnedMessageId(conversation.pinned_message_id ?? null);
+  }, [conversation.id, conversation.pinned_message_id]);
+
+  // Resolve pinned message if it is older than the currently loaded page
+  const pinnedInList = pinnedMessageId ? messages.find((m) => m.id === pinnedMessageId) ?? null : null;
+  useEffect(() => {
+    if (!sb || !pinnedMessageId || pinnedInList) {
+      setPinnedRemote(null);
+      return;
+    }
+    let alive = true;
+    void sb
+      .from('messages')
+      .select('*')
+      .eq('id', pinnedMessageId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (alive) setPinnedRemote((data as Message | null) ?? null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sb, pinnedMessageId, pinnedInList]);
+
+  const pinnedMessage = pinnedInList ?? pinnedRemote;
 
   // ---- load, subscribe, presence -------------------------------------------------------------
   useEffect(() => {
@@ -123,19 +154,29 @@ export function useConversation(conversation: Conversation, me: Profile) {
     loadingOlderRef.current = false;
 
     const fetchLatest = async (initial: boolean) => {
-      const { data, error: fetchErr } = await sb
-        .from('messages')
-        .select('*')
-        .eq('conversation_id', convId)
-        .order('created_at', { ascending: false })
-        .limit(PAGE_SIZE);
+      const [msgRes, convoRes] = await Promise.all([
+        sb
+          .from('messages')
+          .select('*')
+          .eq('conversation_id', convId)
+          .order('created_at', { ascending: false })
+          .limit(PAGE_SIZE),
+        sb
+          .from('conversations')
+          .select('pinned_message_id')
+          .eq('id', convId)
+          .maybeSingle(),
+      ]);
       if (!active) return;
-      if (fetchErr) {
-        setError(fetchErr.message);
+      if (msgRes.error) {
+        setError(msgRes.error.message);
         setLoading(false);
         return;
       }
-      const rows = await Promise.all(((data ?? []) as Message[]).slice().reverse().map(hydrateMedia));
+      if (!convoRes.error && convoRes.data && 'pinned_message_id' in convoRes.data) {
+        setPinnedMessageId((convoRes.data as { pinned_message_id?: string | null }).pinned_message_id ?? null);
+      }
+      const rows = await Promise.all(((msgRes.data ?? []) as Message[]).slice().reverse().map(hydrateMedia));
       const full = rows.length === PAGE_SIZE;
       if (initial || !full) setHasMore(full);
       setMessages((prev) => mergeLatest(prev, rows, full));
@@ -162,14 +203,37 @@ export function useConversation(conversation: Conversation, me: Profile) {
         { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
         (payload) => {
           const updated = payload.new as Message;
-          void hydrateMedia(updated).then((message) => setMessages((prev) => prev.map((m) => (m.id === message.id ? message : m))));
+          void hydrateMedia(updated).then((message) =>
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== message.id) return m;
+                return {
+                  ...message,
+                  image_url: message.image_url ?? (message.image_path && message.image_path === m.image_path ? m.image_url : null),
+                  audio_url: message.audio_url ?? (message.audio_path && message.audio_path === m.audio_path ? m.audio_url : null),
+                  file_url: message.file_url ?? (message.file_path && message.file_path === m.file_path ? m.file_url : null),
+                };
+              })
+            )
+          );
         }
       )
       // Realtime cannot filter DELETE events, so listen to all of them and match by id.
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (payload) => {
         const deletedId = (payload.old as { id?: string }).id;
-        if (deletedId) setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+        if (deletedId) {
+          setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          setPinnedMessageId((cur) => (cur === deletedId ? null : cur));
+        }
       })
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'conversations', filter: `id=eq.${convId}` },
+        (payload) => {
+          const nextPin = (payload.new as { pinned_message_id?: string | null }).pinned_message_id ?? null;
+          setPinnedMessageId(nextPin);
+        }
+      )
       .on('presence', { event: 'sync' }, () => {
         const state = channel.presenceState();
         setPartnerOnline(Boolean(state[partnerId]?.length));
@@ -223,10 +287,16 @@ export function useConversation(conversation: Conversation, me: Profile) {
     };
   }, [sb, convId, me.id, partnerId]);
 
-  // Free any preview URLs still held for unsent photos
+  // Free any preview URLs still held for unsent photos, voice notes, or attachments
   useEffect(() => {
     const held = previews.current;
-    return () => held.forEach((url) => URL.revokeObjectURL(url));
+    const heldVoice = voicePreviews.current;
+    const heldFiles = filePreviews.current;
+    return () => {
+      held.forEach((url) => URL.revokeObjectURL(url));
+      heldVoice.forEach((url) => URL.revokeObjectURL(url));
+      heldFiles.forEach((url) => URL.revokeObjectURL(url));
+    };
   }, []);
 
   // ---- read receipts: only while the tab is actually visible ------------------------------------
@@ -293,10 +363,12 @@ export function useConversation(conversation: Conversation, me: Profile) {
 
   const finish = (id: string) => {
     outbox.current.delete(id);
-    const url = previews.current.get(id);
-    if (url) {
-      URL.revokeObjectURL(url);
-      previews.current.delete(id);
+    for (const map of [previews.current, voicePreviews.current, filePreviews.current]) {
+      const url = map.get(id);
+      if (url) {
+        URL.revokeObjectURL(url);
+        map.delete(id);
+      }
     }
   };
 
@@ -311,6 +383,16 @@ export function useConversation(conversation: Conversation, me: Profile) {
       if (entry.file && !previews.current.has(id)) {
         previews.current.set(id, URL.createObjectURL(entry.file));
       }
+      if (entry.voice && !voicePreviews.current.has(id)) {
+        voicePreviews.current.set(id, URL.createObjectURL(entry.voice.file));
+      }
+      if (entry.attachment && !filePreviews.current.has(id)) {
+        filePreviews.current.set(id, URL.createObjectURL(entry.attachment));
+      }
+
+      const clampedDurationMs = entry.voice
+        ? Math.min(600_000, Math.max(1, Math.round(entry.voice.durationMs)))
+        : null;
 
       const existing = retryId ? messagesRef.current.find((m) => m.id === retryId) : undefined;
       const replySnippet = entry.replyTo ? entry.replyTo.text.slice(0, 200) : null;
@@ -324,10 +406,10 @@ export function useConversation(conversation: Conversation, me: Profile) {
             text: entry.text,
             image_url: entry.uploaded?.url ?? previews.current.get(id) ?? null,
             image_path: entry.uploaded?.path ?? null,
-            audio_url: entry.uploadedVoice?.url ?? null,
+            audio_url: entry.uploadedVoice?.url ?? voicePreviews.current.get(id) ?? null,
             audio_path: entry.uploadedVoice?.path ?? null,
-            audio_duration_ms: entry.voice?.durationMs ?? null,
-            file_url: entry.uploadedAttachment?.url ?? null,
+            audio_duration_ms: clampedDurationMs,
+            file_url: entry.uploadedAttachment?.url ?? filePreviews.current.get(id) ?? null,
             file_path: entry.uploadedAttachment?.path ?? null,
             file_name: entry.attachment?.name ?? null,
             file_type: entry.attachment?.type ?? null,
@@ -363,14 +445,23 @@ export function useConversation(conversation: Conversation, me: Profile) {
           };
         }
         if (entry.voice && !entry.uploadedVoice) {
-          const path = `${convId}/${crypto.randomUUID()}.${extensionForAudio(entry.voice.file.type)}`;
-          const { error: uploadErr } = await sb.storage.from(VOICE_BUCKET).upload(path, entry.voice.file, { contentType: entry.voice.file.type, cacheControl: '31536000', upsert: false });
+          const audioMime = normalizeAudioMime(entry.voice.file.type);
+          const path = `${convId}/${crypto.randomUUID()}.${extensionForAudio(audioMime)}`;
+          const { error: uploadErr } = await sb.storage.from(VOICE_BUCKET).upload(path, entry.voice.file, {
+            contentType: audioMime,
+            cacheControl: '31536000',
+            upsert: false,
+          });
           if (uploadErr) throw new Error(`Voice upload failed: ${uploadErr.message}`);
           entry.uploadedVoice = { path, url: (await signedUrl(VOICE_BUCKET, path)) ?? '' };
         }
         if (entry.attachment && !entry.uploadedAttachment) {
           const path = `${convId}/${crypto.randomUUID()}-${entry.attachment.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-          const { error: uploadErr } = await sb.storage.from(FILE_BUCKET).upload(path, entry.attachment, { contentType: entry.attachment.type, cacheControl: '31536000', upsert: false });
+          const { error: uploadErr } = await sb.storage.from(FILE_BUCKET).upload(path, entry.attachment, {
+            contentType: entry.attachment.type || 'application/octet-stream',
+            cacheControl: '31536000',
+            upsert: false,
+          });
           if (uploadErr) throw new Error(`File upload failed: ${uploadErr.message}`);
           entry.uploadedAttachment = { path, url: (await signedUrl(FILE_BUCKET, path)) ?? '' };
         }
@@ -387,7 +478,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
             image_path: entry.uploaded?.path ?? null,
             audio_url: null,
             audio_path: entry.uploadedVoice?.path ?? null,
-            audio_duration_ms: entry.voice?.durationMs ?? null,
+            audio_duration_ms: clampedDurationMs,
             file_url: null,
             file_path: entry.uploadedAttachment?.path ?? null,
             file_name: entry.attachment?.name ?? null,
@@ -428,14 +519,17 @@ export function useConversation(conversation: Conversation, me: Profile) {
     [send]
   );
 
-  const discardFailed = useCallback((id: string) => {
-    const entry = outbox.current.get(id);
-    setMessages((prev) => prev.filter((m) => m.id !== id));
-    if (entry?.uploaded) void removeImages([entry.uploaded.path]);
-    if (entry?.uploadedVoice) void removeVoice([entry.uploadedVoice.path]);
-    if (entry?.uploadedAttachment) void sb?.storage.from(FILE_BUCKET).remove([entry.uploadedAttachment.path]);
-    finish(id);
-  }, []);
+  const discardFailed = useCallback(
+    (id: string) => {
+      const entry = outbox.current.get(id);
+      setMessages((prev) => prev.filter((m) => m.id !== id));
+      if (entry?.uploaded) void removeImages([entry.uploaded.path]);
+      if (entry?.uploadedVoice) void removeVoice([entry.uploadedVoice.path]);
+      if (entry?.uploadedAttachment) void sb?.storage.from(FILE_BUCKET).remove([entry.uploadedAttachment.path]);
+      finish(id);
+    },
+    [sb]
+  );
 
   const toggleReaction = useCallback(
     async (msgId: string, emoji: string) => {
@@ -465,7 +559,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
       const trimmed = text.trim();
       const target = messagesRef.current.find((m) => m.id === id);
       if (!target) return false;
-      if (!trimmed && !target.image_path) return false; // a text message can't be emptied
+      if (!trimmed && !target.image_path && !target.audio_path && !target.file_path) return false; // a text message can't be emptied
       if (trimmed === target.text) return true;
       const editedAt = new Date().toISOString();
       const { error: editErr } = await sb
@@ -521,11 +615,36 @@ export function useConversation(conversation: Conversation, me: Profile) {
     }
     setMessages([]);
     setHasMore(false);
+    setPinnedMessageId(null);
+    setPinnedRemote(null);
     await removeImages((withImages ?? []).map((r: { image_path: string | null }) => r.image_path));
     await removeVoice((withImages ?? []).map((r: { audio_path: string | null }) => r.audio_path));
     await sb.storage.from(FILE_BUCKET).remove((withImages ?? []).map((r: { file_path: string | null }) => r.file_path).filter((p): p is string => Boolean(p)));
     return true;
   }, [sb, convId]);
+
+  const pinMessage = useCallback(
+    async (msgId: string | null): Promise<boolean> => {
+      if (!sb) return false;
+      const before = pinnedMessageId;
+      setPinnedMessageId(msgId);
+      const { error: pinErr } = await sb.rpc('pin_conversation_message', {
+        target_conversation_id: convId,
+        target_message_id: msgId,
+      });
+      if (pinErr) {
+        setPinnedMessageId(before);
+        setError(
+          /pin_conversation_message|PGRST202/i.test(pinErr.message)
+            ? 'Run supabase/01_setup.sql to enable pinned messages.'
+            : pinErr.message
+        );
+        return false;
+      }
+      return true;
+    },
+    [sb, convId, pinnedMessageId]
+  );
 
   /**
    * Opens a view-once photo. The server grants a brief recovery window, so a tap or connection
@@ -534,7 +653,6 @@ export function useConversation(conversation: Conversation, me: Profile) {
   const openViewOnce = useCallback(
     async (msg: Message): Promise<string | null> => {
       if (!sb || !msg.image_url || !msg.image_path) return null;
-      const path = msg.image_path;
       let blob: Blob;
       try {
         const res = await fetch(msg.image_url);
@@ -590,6 +708,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     clearError,
     partnerOnline,
     partnerTyping,
+    pinnedMessage,
     loadOlder,
     sendTyping,
     send,
@@ -599,6 +718,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     saveEdit,
     deleteMessages,
     clearAll,
+    pinMessage,
     openViewOnce,
     finishViewOnce,
   };

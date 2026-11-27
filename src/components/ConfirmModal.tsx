@@ -20,7 +20,7 @@ export default function ConfirmModal({ title, body, confirmLabel, danger = true,
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onCancel}
       role="presentation"
     >
@@ -29,15 +29,15 @@ export default function ConfirmModal({ title, body, confirmLabel, danger = true,
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-5 animate-sheet"
+        className="w-full max-w-sm bg-surface text-ink border border-line-strong rounded-2xl p-5 shadow-2xl animate-sheet"
       >
-        <h3 className="text-base font-semibold">{title}</h3>
-        {body && <p className="text-sm text-slate-400 mt-1.5">{body}</p>}
+        <h3 className="text-base font-semibold text-ink">{title}</h3>
+        {body && <p className="text-sm text-muted mt-1.5 leading-relaxed">{body}</p>}
         <div className="flex justify-end gap-2 mt-5">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm bg-slate-800 hover:bg-slate-700 text-slate-200"
+            className="px-4 py-2 rounded-xl text-sm font-medium bg-elevated hover:bg-elevated-hover text-secondary border border-line transition"
           >
             Cancel
           </button>
@@ -45,8 +45,8 @@ export default function ConfirmModal({ title, body, confirmLabel, danger = true,
             type="button"
             onClick={onConfirm}
             autoFocus
-            className={`px-4 py-2 rounded-lg text-sm font-medium text-white ${
-              danger ? 'bg-rose-600 hover:bg-rose-500' : 'bg-accent-600 hover:bg-accent-500'
+            className={`px-4 py-2 rounded-xl text-sm font-semibold text-white transition ${
+              danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-accent-600 hover:bg-accent-700'
             }`}
           >
             {confirmLabel}

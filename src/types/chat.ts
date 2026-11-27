@@ -1,5 +1,7 @@
 export type ReactionMap = Record<string, string[]>;
 export type AccentName = 'indigo' | 'violet' | 'rose' | 'emerald' | 'sky';
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type BannerColor = 'indigo' | 'violet' | 'rose' | 'emerald' | 'sky' | 'amber' | 'slate';
 /** Client-only delivery state for messages that haven't been confirmed by the server yet. */
 export type SendStatus = 'sending' | 'failed';
 
@@ -11,6 +13,10 @@ export interface Profile {
   is_admin?: boolean;
   avatar_url?: string | null;
   avatar_path?: string | null;
+  display_name?: string | null;
+  bio?: string | null;
+  status_text?: string | null;
+  banner_color?: string | null;
 }
 
 export interface Conversation {
@@ -18,6 +24,7 @@ export interface Conversation {
   user1_id: string;
   user2_id: string;
   pair_key: string;
+  pinned_message_id?: string | null;
   created_at: string;
   partner?: Profile;
 }
@@ -69,4 +76,5 @@ export interface Settings {
   sound: boolean;
   notifications: boolean;
   accent: AccentName;
+  theme: ThemeMode;
 }

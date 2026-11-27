@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { escapeLike } from '../lib/query';
+import { escapeLike, normalizeUsernameInput } from '../lib/query';
 import { timestampOf } from '../lib/format';
 import type { ChatSummary, Conversation, Message, PendingChat, Profile } from '../types/chat';
 
@@ -77,7 +77,6 @@ export function useChatList(
     setChats(summaries);
     setLoaded(true);
 
-    // Anything sent to us while we were away has now reached this device
     if (list.length) {
       void sb.rpc('mark_messages_delivered', { target_conversation_ids: list.map((c) => c.id) });
     }
@@ -95,10 +94,10 @@ export function useChatList(
 
   const scheduleReload = useCallback(() => {
     window.clearTimeout(reloadTimer.current);
-    reloadTimer.current = window.setTimeout(() => void loadChats(), 400);
+    reloadTimer.current = window.setTimeout(() => void loadChats(), 350);
   }, [loadChats]);
 
-  // Initial load + structural changes (new conversation, invitation converted)
+  // Initial load + structural changes (new/updated/deleted conversations, profile updates)
   useEffect(() => {
     setChats([]);
     setPending([]);
@@ -118,6 +117,36 @@ export function useChatList(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'conversations', filter: `user2_id=eq.${me.id}` },
         () => void loadChats()
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'conversations', filter: `user1_id=eq.${me.id}` },
+        () => scheduleReload()
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'conversations', filter: `user2_id=eq.${me.id}` },
+        () => scheduleReload()
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'conversations' },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string }).id;
+          if (deletedId) {
+            setChats((prev) => prev.filter((c) => c.id !== deletedId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles' },
+        (payload) => {
+          const updated = payload.new as Profile;
+          if (chatsRef.current.some((c) => c.partner?.id === updated.id)) {
+            setChats((prev) => prev.map((c) => (c.partner?.id === updated.id ? { ...c, partner: updated } : c)));
+          }
+        }
       )
       .on(
         'postgres_changes',
@@ -141,7 +170,7 @@ export function useChatList(
       void sb.removeChannel(channel);
       window.clearTimeout(reloadTimer.current);
     };
-  }, [sb, me, loadChats, loadPending]);
+  }, [sb, me, loadChats, loadPending, scheduleReload]);
 
   // Messages in any of my conversations: delivery receipts, unread counts, notifications
   const idsKey = chats
@@ -158,11 +187,12 @@ export function useChatList(
         if (msg.sender_id !== me.id) {
           void sb.rpc('mark_messages_delivered', { target_conversation_ids: [msg.conversation_id] });
           const chat = chatsRef.current.find((c) => c.id === msg.conversation_id);
-          onIncomingRef.current(msg, chat?.partner?.username ?? 'your friend');
+          onIncomingRef.current(msg, chat?.partner?.display_name || chat?.partner?.username || 'your friend');
         }
         scheduleReload();
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter }, scheduleReload)
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, scheduleReload)
       .subscribe();
     return () => {
       void sb.removeChannel(channel);
@@ -173,7 +203,7 @@ export function useChatList(
   const invite = useCallback(
     async (raw: string): Promise<InviteResult> => {
       if (!sb || !me) return {};
-      const name = raw.trim().replace(/^@/, '');
+      const name = normalizeUsernameInput(raw);
       if (!name) return {};
       if (name.toLowerCase() === me.username.toLowerCase()) {
         return { error: "That's your own username. Enter someone else's username." };
@@ -196,7 +226,6 @@ export function useChatList(
         return { error: error.message };
       }
 
-      // Close the tiny window where they registered between the lookup and the insert
       const { data: justJoined } = await lookup();
       if (justJoined) {
         await sb.from('pending_chats').delete().eq('id', (data as PendingChat).id);
@@ -220,5 +249,46 @@ export function useChatList(
     [sb, me]
   );
 
-  return { chats, pending, loaded, reload: loadChats, invite, cancelInvite };
+  /** Permanently removes a conversation and cleans up its media files in storage. */
+  const removeChat = useCallback(
+    async (conversationId: string): Promise<string | null> => {
+      if (!sb || !me) return 'Not signed in';
+
+      const { data: mediaRows } = await sb
+        .from('messages')
+        .select('image_path,audio_path,file_path')
+        .eq('conversation_id', conversationId);
+
+      const { error: rpcErr } = await sb.rpc('delete_conversation', {
+        target_conversation_id: conversationId,
+      });
+
+      if (rpcErr) {
+        if (/delete_conversation|PGRST202/i.test(rpcErr.message)) {
+          const { error: delErr } = await sb.from('conversations').delete().eq('id', conversationId);
+          if (delErr) {
+            return 'Could not remove chat. Please run the updated supabase/01_setup.sql script first.';
+          }
+        } else {
+          return rpcErr.message;
+        }
+      }
+
+      const rows = (mediaRows ?? []) as { image_path: string | null; audio_path: string | null; file_path: string | null }[];
+      const imgs = rows.map((r) => r.image_path).filter((p): p is string => Boolean(p));
+      const voices = rows.map((r) => r.audio_path).filter((p): p is string => Boolean(p));
+      const files = rows.map((r) => r.file_path).filter((p): p is string => Boolean(p));
+      await Promise.all([
+        imgs.length ? sb.storage.from('chat-images').remove(imgs) : Promise.resolve(),
+        voices.length ? sb.storage.from('chat-voice').remove(voices) : Promise.resolve(),
+        files.length ? sb.storage.from('chat-files').remove(files) : Promise.resolve(),
+      ]);
+
+      setChats((prev) => prev.filter((c) => c.id !== conversationId));
+      return null;
+    },
+    [sb, me]
+  );
+
+  return { chats, pending, loaded, reload: loadChats, invite, cancelInvite, removeChat };
 }

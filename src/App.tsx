@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2, MessageSquare } from 'lucide-react';
 import ChatScreen from './components/ChatScreen';
 import HomeScreen from './components/HomeScreen';
 import LoginScreen from './components/LoginScreen';
+import ProfileSheet from './components/ProfileSheet';
 import SettingsSheet from './components/SettingsSheet';
 import Toast from './components/Toast';
 import { useChatList } from './hooks/useChatList';
 import { useSettings } from './hooks/useSettings';
 import { useToast } from './hooks/useToast';
+import { friendlyAuthError, legacyUsernameEmail, usernameEmail } from './lib/auth';
 import { previewOf } from './lib/format';
 import { playPing, setAppBadge, showNotification } from './lib/notify';
-import { legacyUsernameEmail, usernameEmail } from './lib/auth';
-import { USERNAME_HELP, USERNAME_RULE } from './lib/query';
+import { USERNAME_HELP, isValidUsername, normalizeUsernameInput } from './lib/query';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { Conversation, Message, Profile } from './types/chat';
 
@@ -41,9 +42,26 @@ const store = {
   },
 };
 
+const DESKTOP_MEDIA = '(min-width: 1024px)';
+
+function useIsDesktop() {
+  const [desktop, setDesktop] = useState(
+    () => typeof window !== 'undefined' && (window.matchMedia?.(DESKTOP_MEDIA).matches ?? false)
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.(DESKTOP_MEDIA);
+    if (!mq) return;
+    const onChange = () => setDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return desktop;
+}
+
 export default function App() {
   const { toast, showToast } = useToast();
   const [settings, updateSettings] = useSettings();
+  const isDesktop = useIsDesktop();
 
   const [me, setMe] = useState<Profile | null>(null);
   const [restoring, setRestoring] = useState(true);
@@ -51,6 +69,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [active, setActive] = useState<Conversation | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showMyProfile, setShowMyProfile] = useState(false);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -69,7 +88,7 @@ export default function App() {
           void showNotification(`@${fromName}`, previewOf(msg) || 'New message', msg.conversation_id);
         }
       } else {
-        showToast(`New message from @${fromName}`);
+        showToast(`New message from ${fromName}`);
       }
     },
     [showToast]
@@ -77,31 +96,67 @@ export default function App() {
 
   const chatList = useChatList(me, handleIncoming);
 
-  // Supabase owns the session: a username in localStorage is never enough to sign someone in.
+  // Supabase owns the session: load or automatically heal the profile row when signed in.
   useEffect(() => {
     const sb = supabase;
     if (!sb) return;
     let alive = true;
     const load = async (id: string | undefined) => {
-      if (!id) { if (alive) setMe(null); return; }
+      if (!id) {
+        if (alive) setMe(null);
+        return;
+      }
       const { data, error } = await sb.from('profiles').select('*').eq('id', id).maybeSingle();
       if (!alive) return;
-      if (data) setMe(data as Profile);
-      else setAuthError(error?.message ?? 'Your account profile is not ready. Please try again.');
+      if (data) {
+        setMe(data as Profile);
+        setAuthError(null);
+        return;
+      }
+      // Self-heal missing profile rows cleanly (e.g. if an older signup lost sync)
+      const { data: repaired, error: repairErr } = await sb.rpc('ensure_my_profile');
+      if (!alive) return;
+      if (repaired) {
+        setMe(repaired as Profile);
+        setAuthError(null);
+      } else {
+        setAuthError(
+          error?.message ?? repairErr?.message ?? 'Your account profile is not ready. Please try again.'
+        );
+      }
     };
-    void sb.auth.getSession().then(({ data }) => load(data.session?.user.id).finally(() => alive && setRestoring(false)));
-    const { data: listener } = sb.auth.onAuthStateChange((_event, session) => { void load(session?.user.id); });
-    return () => { alive = false; listener.subscription.unsubscribe(); };
+    void sb.auth
+      .getSession()
+      .then(({ data }) => load(data.session?.user.id).finally(() => alive && setRestoring(false)));
+    const { data: listener } = sb.auth.onAuthStateChange((_event, session) => {
+      void load(session?.user.id);
+    });
+    return () => {
+      alive = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
-  // Reopen the chat that was open last time
+  // Reopen the chat that was open last time, and clear active if the conversation was removed
   useEffect(() => {
-    if (!chatList.loaded || !autoOpenRef.current) return;
-    autoOpenRef.current = false;
-    const lastId = store.get(LAST_CHAT_KEY);
-    const match = lastId ? chatList.chats.find((c) => c.id === lastId) : undefined;
-    if (match) setActive(match);
-  }, [chatList.loaded, chatList.chats]);
+    if (!chatList.loaded) return;
+    if (autoOpenRef.current) {
+      autoOpenRef.current = false;
+      const lastId = store.get(LAST_CHAT_KEY);
+      const match = lastId ? chatList.chats.find((c) => c.id === lastId) : undefined;
+      if (match) setActive(match);
+      return;
+    }
+    if (active) {
+      const updated = chatList.chats.find((c) => c.id === active.id);
+      if (!updated) {
+        store.remove(LAST_CHAT_KEY);
+        setActive(null);
+      } else if (updated.partner && updated.partner !== active.partner) {
+        setActive((cur) => (cur ? { ...cur, partner: updated.partner } : null));
+      }
+    }
+  }, [chatList.loaded, chatList.chats, active]);
 
   // Unread count in the tab title and on the installed app icon
   const totalUnread = chatList.chats.reduce((n, c) => n + c.unread, 0);
@@ -110,7 +165,7 @@ export default function App() {
     setAppBadge(totalUnread);
   }, [totalUnread]);
 
-  // Coming back from a chat: refresh the list (unread counts, last message)
+  // Coming back from a chat on mobile: refresh the list
   const wasActive = useRef(false);
   useEffect(() => {
     if (wasActive.current && !active) void chatList.reload();
@@ -119,40 +174,68 @@ export default function App() {
 
   const handleLogin = async (rawName: string, password: string, create: boolean) => {
     if (!supabase) return;
-    const name = rawName.trim();
+    const name = normalizeUsernameInput(rawName);
     setAuthLoading(true);
     setAuthError(null);
 
-    if (create && !USERNAME_RULE.test(name)) { setAuthError(USERNAME_HELP); setAuthLoading(false); return; }
-    if (create && password.length < 6) { setAuthError('Choose a password with at least 6 characters.'); setAuthLoading(false); return; }
-    const email = usernameEmail(name);
-    let result = create
-      ? await supabase.auth.signUp({ email, password, options: { data: { username: name } } })
-      : await supabase.auth.signInWithPassword({ email, password });
-    // Accounts from the first password build used a domain Supabase later stopped accepting.
-    // The fallback lets those users retain their username/password without ever seeing an email.
-    if (!create && result.error && /invalid login credentials/i.test(result.error.message)) {
-      result = await supabase.auth.signInWithPassword({ email: legacyUsernameEmail(name), password });
-    }
-    if (result.error) {
-      setAuthError(create && /already registered/i.test(result.error.message) ? 'That username is already taken. Try signing in instead.' : result.error.message);
+    if (create && !isValidUsername(name)) {
+      setAuthError(USERNAME_HELP);
       setAuthLoading(false);
       return;
     }
+    if (!name) {
+      setAuthError('Enter your username.');
+      setAuthLoading(false);
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError(create ? 'Choose a password with at least 6 characters.' : 'Enter your password.');
+      setAuthLoading(false);
+      return;
+    }
+
+    const email = usernameEmail(name);
+
+    if (create) {
+      const { data: available, error: availErr } = await supabase.rpc('username_available', {
+        candidate: name,
+      });
+      if (!availErr && available === false) {
+        setAuthError('That username is already taken. Try signing in instead.');
+        setAuthLoading(false);
+        return;
+      }
+    }
+
+    let result = create
+      ? await supabase.auth.signUp({ email, password, options: { data: { username: name } } })
+      : await supabase.auth.signInWithPassword({ email, password });
+
+    if (!create && result.error && /invalid login credentials/i.test(result.error.message)) {
+      result = await supabase.auth.signInWithPassword({ email: legacyUsernameEmail(name), password });
+    }
+
+    if (result.error) {
+      setAuthError(friendlyAuthError(result.error.message, create));
+      setAuthLoading(false);
+      return;
+    }
+
     if (create && !result.data.session) {
-      // The database trigger normally confirms DuoChat's internal Auth alias immediately.
-      // This fallback covers a project that has not yet run the latest migration.
       const retry = await supabase.auth.signInWithPassword({ email, password });
-      if (retry.error) setAuthError('Account created, but it is not activated yet. Run Supabase script 10, then sign in.');
+      if (retry.error) {
+        setAuthError(friendlyAuthError(retry.error.message, true));
+      }
     }
     setAuthLoading(false);
   };
 
-  const handleSignOut = () => {
-    void supabase?.auth.signOut();
+  const handleSignOut = async () => {
+    await supabase?.auth.signOut();
     store.remove(LAST_CHAT_KEY);
     autoOpenRef.current = true;
     setShowSettings(false);
+    setShowMyProfile(false);
     setActive(null);
     setMe(null);
     setAuthError(null);
@@ -168,48 +251,77 @@ export default function App() {
     setActive(null);
   };
 
+  const handleRemoveChat = async (conversationId: string): Promise<string | null> => {
+    const err = await chatList.removeChat(conversationId);
+    if (!err && active?.id === conversationId) {
+      closeChat();
+    }
+    return err;
+  };
+
   const startConversationWith = async (target: Profile) => {
     if (!supabase || !me) return;
-    const [u1, u2] = [me.id, target.id].sort();
-    const pairKey = `${u1}_${u2}`;
-    const { data: created, error: insertError } = await supabase
-      .from('conversations')
-      .insert({ user1_id: u1, user2_id: u2, pair_key: pairKey })
-      .select()
-      .maybeSingle();
-    let data = created;
-    if (insertError?.code === '23505') {
-      const { data: existing, error: findError } = await supabase
-        .from('conversations')
-        .select()
-        .eq('pair_key', pairKey)
-        .single();
-      if (findError) {
-        showToast(findError.message);
+
+    // Prefer secure RPC so blocked pairs / membership checks give clean user messages
+    const { data: rpcConvo, error: rpcErr } = await supabase.rpc('open_conversation', {
+      target_user_id: target.id,
+    });
+
+    let convoData = rpcConvo as Conversation | null;
+    if (rpcErr) {
+      if (/open_conversation|PGRST202/i.test(rpcErr.message)) {
+        const [u1, u2] = [me.id, target.id].sort();
+        const pairKey = `${u1}_${u2}`;
+        const { data: created, error: insertError } = await supabase
+          .from('conversations')
+          .insert({ user1_id: u1, user2_id: u2, pair_key: pairKey })
+          .select()
+          .maybeSingle();
+        if (insertError?.code === '23505') {
+          const { data: existing, error: findError } = await supabase
+            .from('conversations')
+            .select()
+            .eq('pair_key', pairKey)
+            .single();
+          if (findError) {
+            showToast(findError.message);
+            return;
+          }
+          convoData = existing as Conversation;
+        } else if (insertError) {
+          showToast(
+            /row-level security/i.test(insertError.message)
+              ? 'Cannot start a chat with this user because one of you has blocked the other.'
+              : insertError.message
+          );
+          return;
+        } else {
+          convoData = created as Conversation;
+        }
+      } else {
+        showToast(rpcErr.message);
         return;
       }
-      data = existing;
-    } else if (insertError) {
-      showToast(insertError.message);
-      return;
     }
-    openChat({ ...(data as Conversation), partner: target });
+
+    if (!convoData) return;
+    openChat({ ...convoData, partner: target });
     void chatList.reload();
   };
 
   if (!isSupabaseConfigured) {
     return (
-      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-slate-900 border border-rose-800/60 rounded-2xl p-6 shadow-xl">
-          <div className="flex items-center gap-2 text-rose-400 font-semibold text-base mb-2">
+      <div className="min-h-[100dvh] bg-backdrop text-ink flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-surface border border-rose-500/40 rounded-2xl p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 font-semibold text-base mb-2">
             <AlertCircle className="w-5 h-5" />
             <span>Supabase configuration missing</span>
           </div>
-          <p className="text-sm text-slate-300 leading-relaxed">
-            Copy <code className="px-1.5 py-0.5 rounded bg-slate-800">.env.example</code> to{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-800">.env</code> and set{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-800">VITE_SUPABASE_URL</code> and{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-800">VITE_SUPABASE_ANON_KEY</code>. On Cloudflare Pages,
+          <p className="text-sm text-secondary leading-relaxed">
+            Copy <code className="px-1.5 py-0.5 rounded bg-elevated">.env.example</code> to{' '}
+            <code className="px-1.5 py-0.5 rounded bg-elevated">.env</code> and set{' '}
+            <code className="px-1.5 py-0.5 rounded bg-elevated">VITE_SUPABASE_URL</code> and{' '}
+            <code className="px-1.5 py-0.5 rounded bg-elevated">VITE_SUPABASE_ANON_KEY</code>. On Cloudflare Pages,
             add them under Settings → Environment variables, then redeploy.
           </p>
         </div>
@@ -219,7 +331,7 @@ export default function App() {
 
   if (restoring) {
     return (
-      <div className="min-h-[100dvh] bg-slate-950 flex items-center justify-center text-slate-500">
+      <div className="min-h-[100dvh] bg-backdrop flex items-center justify-center text-muted">
         <Loader2 className="w-6 h-6 animate-spin" aria-label="Loading" />
       </div>
     );
@@ -227,14 +339,69 @@ export default function App() {
 
   let screen: React.ReactNode;
   if (!me) {
-    screen = <LoginScreen loading={authLoading} error={authError} onSubmit={(n, pw, create) => void handleLogin(n, pw, create)} />;
+    screen = (
+      <LoginScreen
+        loading={authLoading}
+        error={authError}
+        onClearError={() => setAuthError(null)}
+        onSubmit={(n, pw, create) => void handleLogin(n, pw, create)}
+      />
+    );
+  } else if (isDesktop) {
+    screen = (
+      <div className="flex h-[100dvh] bg-backdrop text-ink items-center justify-center p-5 xl:p-7">
+        <div className="app-surface w-full max-w-6xl h-[92dvh] max-h-[920px] rounded-[1.75rem] border border-line-strong overflow-hidden grid grid-cols-[360px_minmax(0,1fr)]">
+          <HomeScreen
+            me={me}
+            chats={chatList.chats}
+            pending={chatList.pending}
+            loaded={chatList.loaded}
+            activeChatId={active?.id ?? null}
+            embedded
+            onOpen={openChat}
+            onStartWith={(profile) => void startConversationWith(profile)}
+            onInvite={chatList.invite}
+            onCancelInvite={chatList.cancelInvite}
+            onRemoveChat={handleRemoveChat}
+            onOpenMyProfile={() => setShowMyProfile(true)}
+            onOpenSettings={() => setShowSettings(true)}
+            showToast={showToast}
+          />
+          {active ? (
+            <ChatScreen
+              key={active.id}
+              me={me}
+              conversation={active}
+              chats={chatList.chats}
+              embedded
+              onBack={closeChat}
+              onRemoveChat={handleRemoveChat}
+              onOpenSettings={() => setShowSettings(true)}
+              showToast={showToast}
+            />
+          ) : (
+            <div className="flex flex-col items-center justify-center chat-canvas p-8 text-center">
+              <div className="w-16 h-16 rounded-3xl bg-accent-soft text-accent-fg flex items-center justify-center mb-4">
+                <MessageSquare className="w-7 h-7" />
+              </div>
+              <h2 className="text-lg font-bold text-ink">Select a conversation</h2>
+              <p className="text-sm text-muted mt-1 max-w-xs">
+                Pick a chat on the left or search by username or friend code to start messaging.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
   } else if (active) {
     screen = (
       <ChatScreen
         key={active.id}
         me={me}
         conversation={active}
+        chats={chatList.chats}
         onBack={closeChat}
+        onRemoveChat={handleRemoveChat}
         onOpenSettings={() => setShowSettings(true)}
         showToast={showToast}
       />
@@ -250,6 +417,8 @@ export default function App() {
         onStartWith={(profile) => void startConversationWith(profile)}
         onInvite={chatList.invite}
         onCancelInvite={chatList.cancelInvite}
+        onRemoveChat={handleRemoveChat}
+        onOpenMyProfile={() => setShowMyProfile(true)}
         onOpenSettings={() => setShowSettings(true)}
         showToast={showToast}
       />
@@ -264,9 +433,19 @@ export default function App() {
           me={me}
           settings={settings}
           onChange={updateSettings}
-          onProfileUpdated={setMe}
-          onSignOut={handleSignOut}
+          onOpenMyProfile={() => setShowMyProfile(true)}
+          onSignOut={() => void handleSignOut()}
           onClose={() => setShowSettings(false)}
+          showToast={showToast}
+        />
+      )}
+      {me && showMyProfile && (
+        <ProfileSheet
+          profile={me}
+          isSelf
+          online
+          onProfileUpdated={setMe}
+          onClose={() => setShowMyProfile(false)}
           showToast={showToast}
         />
       )}

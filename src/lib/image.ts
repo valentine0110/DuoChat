@@ -1,5 +1,5 @@
 export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // must match the bucket limit in supabase/03_images.sql
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // must match the bucket limit in supabase/01_setup (1).sql
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const ALLOWED_FILE_TYPES = [
   'application/pdf', 'text/plain', 'text/csv',
@@ -10,6 +10,7 @@ export const ALLOWED_FILE_TYPES = [
 
 const MAX_DIMENSION = 1600;
 const RECOMPRESS_ABOVE_BYTES = 1024 * 1024;
+const IMAGE_NAME_RE = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|tiff?|apng)$/i;
 
 const EXT_BY_TYPE: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -18,32 +19,144 @@ const EXT_BY_TYPE: Record<string, string> = {
   'image/webp': 'webp',
 };
 
-export const extensionFor = (mime: string) => EXT_BY_TYPE[mime] ?? 'jpg';
+const AUDIO_EXT_BY_TYPE: Record<string, string> = {
+  'audio/webm': 'webm',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+};
+
+export const extensionFor = (mime: string) => EXT_BY_TYPE[normalizeImageMime(mime)] ?? 'jpg';
+
+/** Strips codec parameters and maps browser aliases to Supabase-allowed audio MIME types. */
+export function normalizeAudioMime(mime: string): string {
+  const base = mime.split(';')[0].trim().toLowerCase();
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/aac' || base === 'video/mp4') {
+    return 'audio/mp4';
+  }
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'video/webm') return 'audio/webm';
+  if (base === 'application/ogg') return 'audio/ogg';
+  return base || 'audio/webm';
+}
 
 export const extensionForAudio = (mime: string) =>
-  ({ 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' }[mime] ?? 'webm');
+  AUDIO_EXT_BY_TYPE[normalizeAudioMime(mime)] ?? 'webm';
+
+export function normalizeImageMime(mime: string): string {
+  const base = mime.split(';')[0].trim().toLowerCase();
+  if (base === 'image/jpg' || base === 'image/pjpeg') return 'image/jpeg';
+  if (base === 'image/x-png') return 'image/png';
+  return base;
+}
+
+function replaceExtension(name: string, ext: string, fallbackBase: string): string {
+  const clean = name.replace(/\.[^.]+$/, '') || fallbackBase;
+  return `${clean}.${ext}`;
+}
+
+async function sniffMagicMime(file: File): Promise<string | null> {
+  try {
+    const buf = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    if (buf.length >= 6) {
+      const head6 = String.fromCharCode(...buf.slice(0, 6));
+      if (head6 === 'GIF87a' || head6 === 'GIF89a') return 'image/gif';
+    }
+    if (buf.length >= 12) {
+      const riff = String.fromCharCode(...buf.slice(0, 4));
+      const webp = String.fromCharCode(...buf.slice(8, 12));
+      if (riff === 'RIFF' && webp === 'WEBP') return 'image/webp';
+    }
+    if (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return 'image/png';
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return 'image/jpeg';
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Ensures clipboard/keyboard images have an accurate MIME type before processing. */
+export async function normalizeImageFile(file: File): Promise<File> {
+  const normalized = normalizeImageMime(file.type);
+  const sniffed = await sniffMagicMime(file);
+  const targetMime = sniffed ?? normalized;
+  if (!targetMime || targetMime === file.type) return file;
+  const ext = EXT_BY_TYPE[targetMime];
+  const nextName = ext ? replaceExtension(file.name || 'image', ext, 'image') : (file.name || 'image');
+  return new File([file], nextName, { type: targetMime, lastModified: file.lastModified });
+}
+
+/** Detects animated WebP stickers so recompression never strips their frames. */
+export async function isAnimatedWebP(file: File): Promise<boolean> {
+  try {
+    const bytes = new Uint8Array(await file.slice(0, 16384).arrayBuffer());
+    if (bytes.length < 16) return false;
+    if (String.fromCharCode(...bytes.slice(0, 4)) !== 'RIFF') return false;
+    if (String.fromCharCode(...bytes.slice(8, 12)) !== 'WEBP') return false;
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const chunk = String.fromCharCode(...bytes.slice(offset, offset + 4));
+      const size =
+        (bytes[offset + 4] |
+          (bytes[offset + 5] << 8) |
+          (bytes[offset + 6] << 16) |
+          (bytes[offset + 7] << 24)) >>>
+        0;
+      if (chunk === 'ANIM' || chunk === 'ANMF') return true;
+      if (chunk === 'VP8X' && offset + 8 < bytes.length && (bytes[offset + 8] & 0x02) !== 0) {
+        return true;
+      }
+      offset += 8 + size + (size & 1);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+}
 
 /**
- * Downscales big photos and re-encodes them as JPEG so they upload fast and stay under the size limit.
- * GIFs are never touched (re-encoding would drop the animation). Small images are sent as-is.
- * Falls back to the original file if anything goes wrong.
+ * Downscales big photos and re-encodes when needed so they upload fast and stay under the size limit.
+ * Animated GIFs and animated WebP stickers are never re-encoded, and PNG/WebP transparency is preserved.
  */
-export async function prepareImage(file: File): Promise<File> {
+export async function prepareImage(rawFile: File): Promise<File> {
+  const file = await normalizeImageFile(rawFile);
   if (file.type === 'image/gif') return file;
+  if (file.type === 'image/webp' && (await isAnimatedWebP(file))) return file;
 
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const longest = Math.max(bitmap.width, bitmap.height);
     const needsResize = longest > MAX_DIMENSION;
+    const isAllowed = ALLOWED_IMAGE_TYPES.includes(file.type);
 
-    if (!needsResize && file.size <= RECOMPRESS_ABOVE_BYTES) {
+    if (isAllowed && !needsResize && file.size <= RECOMPRESS_ABOVE_BYTES) {
       bitmap.close();
       return file;
     }
 
     const scale = needsResize ? MAX_DIMENSION / longest : 1;
-    const width = Math.round(bitmap.width * scale);
-    const height = Math.round(bitmap.height * scale);
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -53,23 +166,162 @@ export async function prepareImage(file: File): Promise<File> {
       bitmap.close();
       return file;
     }
-    // JPEG has no transparency, so paint white behind PNG/WebP with alpha
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(bitmap, 0, 0, width, height);
+
+    const preserveAlpha = file.type === 'image/png' || file.type === 'image/webp' || !isAllowed;
+    let blob: Blob | null = null;
+
+    if (preserveAlpha) {
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      blob = await canvasToBlob(canvas, 'image/webp', 0.9);
+      if (!blob || !ALLOWED_IMAGE_TYPES.includes(blob.type)) {
+        blob = await canvasToBlob(canvas, 'image/png');
+      }
+      // If a huge 4K screenshot in lossless/WebP still exceeds the 5 MB bucket limit, encode as JPEG.
+      if (blob && blob.size > MAX_IMAGE_BYTES) {
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalCompositeOperation = 'source-over';
+        blob = await canvasToBlob(canvas, 'image/jpeg', 0.85);
+      }
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      blob = await canvasToBlob(canvas, 'image/jpeg', 0.85);
+    }
     bitmap.close();
 
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.85)
-    );
-    // Keep the original if re-encoding somehow made it bigger and we didn't need to resize
-    if (!blob || (!needsResize && blob.size >= file.size)) return file;
+    if (!blob || !ALLOWED_IMAGE_TYPES.includes(blob.type)) return file;
+    if (isAllowed && !needsResize && file.size <= MAX_IMAGE_BYTES && blob.size >= file.size) {
+      return file;
+    }
 
-    const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
-    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+    return new File([blob], replaceExtension(file.name || 'image', extensionFor(blob.type), 'image'), {
+      type: blob.type,
+    });
   } catch {
     return file;
   }
+}
+
+/** Extracts a pasted/dropped image file synchronously so callers can preventDefault() safely. */
+export function findImageFileInDataTransfer(dt: DataTransfer | null | undefined): File | null {
+  if (!dt) return null;
+  for (const file of Array.from(dt.files ?? [])) {
+    if (file.type.startsWith('image/') || (!file.type && IMAGE_NAME_RE.test(file.name))) {
+      return file;
+    }
+  }
+  for (const item of Array.from(dt.items ?? [])) {
+    if (item.kind !== 'file') continue;
+    if (item.type.startsWith('image/') || item.type === '') {
+      const file = item.getAsFile();
+      if (file && (file.type.startsWith('image/') || IMAGE_NAME_RE.test(file.name) || file.type === '')) {
+        return file;
+      }
+    }
+  }
+  return null;
+}
+
+/** Pulls a standalone pasted image's src from HTML clipboard payloads (e.g. mobile stickers/GIFs). */
+export function findStandaloneHtmlImage(html: string): { src: string; alt: string } | null {
+  if (!html || !html.includes('<img')) return null;
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const img = doc.querySelector('img');
+    const src = img?.getAttribute('src')?.trim() ?? '';
+    if (!src) return null;
+    if ((doc.body.textContent ?? '').trim().length > 0) return null;
+    if (/^(data:image\/|blob:|https?:\/\/)/i.test(src)) {
+      return { src, alt: img?.getAttribute('alt')?.trim() ?? '' };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Converts a data/blob/http image URL (or rendered DOM <img>) into a File for attachment. */
+export async function imageSourceToFile(
+  src: string,
+  hintName = 'sticker',
+  imgEl?: HTMLImageElement
+): Promise<File | null> {
+  const safeName = hintName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'sticker';
+
+  if (src.startsWith('data:')) {
+    const comma = src.indexOf(',');
+    if (comma !== -1) {
+      const meta = src.slice(5, comma);
+      const mime = normalizeImageMime(meta.split(';')[0] || 'image/png');
+      const payload = src.slice(comma + 1);
+      try {
+        let bytes: Uint8Array<ArrayBuffer>;
+        if (meta.includes(';base64')) {
+          const bin = atob(payload);
+          bytes = new Uint8Array(new ArrayBuffer(bin.length));
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        } else {
+          const encoded = new TextEncoder().encode(decodeURIComponent(payload));
+          bytes = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+          bytes.set(encoded);
+        }
+        const ext = EXT_BY_TYPE[mime] ?? 'png';
+        return new File([bytes], replaceExtension(safeName, ext, 'sticker'), { type: mime });
+      } catch {
+        // Fall through to fetch/canvas
+      }
+    }
+  }
+
+  if (src && !src.startsWith('webkit-fake-url:')) {
+    try {
+      const res = await fetch(src);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0 && (!blob.type || blob.type.startsWith('image/'))) {
+          const mime = normalizeImageMime(blob.type);
+          const ext = EXT_BY_TYPE[mime] ?? 'png';
+          const raw = new File([blob], replaceExtension(safeName, ext, 'sticker'), { type: mime });
+          return await normalizeImageFile(raw);
+        }
+      }
+    } catch {
+      // Cross-origin or unsupported scheme; try canvas snapshot below if imgEl is provided
+    }
+  }
+
+  if (imgEl) {
+    if (!imgEl.complete) {
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        imgEl.addEventListener('load', done, { once: true });
+        imgEl.addEventListener('error', done, { once: true });
+        window.setTimeout(done, 2000);
+      });
+    }
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = imgEl.naturalWidth;
+        canvas.height = imgEl.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(imgEl, 0, 0);
+          const blob = await canvasToBlob(canvas, 'image/png');
+          if (blob) {
+            return new File([blob], replaceExtension(safeName, 'png', 'sticker'), { type: 'image/png' });
+          }
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  return null;
 }
 
 /** Returns an error message if the file can't be sent, otherwise null. */

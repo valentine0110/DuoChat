@@ -63,3 +63,12 @@ export function previewOf(m: Message | null | undefined): string {
   if (m.image_path || m.image_url) return m.text ? `📷 ${m.text}` : '📷 Photo';
   return m.text;
 }
+
+/** Formats millisecond durations as m:ss for voice recording and playback. */
+export function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
