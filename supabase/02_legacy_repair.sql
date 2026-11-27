@@ -20,7 +20,7 @@ select
   'authenticated',
   'authenticated',
   'duochat.' || lower(p.username) || '@gmail.com',
-  crypt(p.username, gen_salt('bf')),
+  crypt(p.username, gen_salt('bf', 10)),
   now(),
   '{"provider":"email","providers":["email"]}'::jsonb,
   jsonb_build_object('username', p.username),
@@ -36,21 +36,39 @@ where not exists (select 1 from auth.users u where u.id = p.id)
     )
   );
 
+-- Modern GoTrue stores provider_id = user_id::text for email identities.
 insert into auth.identities (
   id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
 )
 select
+  gen_random_uuid(),
   u.id,
-  u.id,
-  jsonb_build_object('sub', u.id::text, 'email', u.email, 'email_verified', true),
+  jsonb_build_object(
+    'sub', u.id::text,
+    'email', u.email,
+    'username', p.username,
+    'email_verified', true,
+    'phone_verified', false
+  ),
   'email',
-  u.email,
+  u.id::text,
   now(), now(), now()
 from auth.users u
 join public.profiles p on p.id = u.id
 where not exists (
   select 1 from auth.identities i where i.provider = 'email' and i.user_id = u.id
 );
+
+-- Remove duplicate legacy email identities where a native UUID-keyed identity also exists.
+delete from auth.identities legacy
+where legacy.provider = 'email'
+  and position('@' in legacy.provider_id) > 0
+  and exists (
+    select 1 from auth.identities modern
+    where modern.user_id = legacy.user_id
+      and modern.provider = 'email'
+      and modern.id <> legacy.id
+  );
 
 
 -- 2. Repair GoTrue token columns on manually created auth.users rows
