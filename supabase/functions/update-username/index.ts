@@ -13,10 +13,11 @@ Deno.serve(async (request) => {
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: corsHeaders });
 
   const auth = request.headers.get('Authorization') ?? '';
+  const jwt = auth.replace(/^Bearer\s+/i, '').trim();
   const userClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
     global: { headers: { Authorization: auth } },
   });
-  const { data: { user } } = await userClient.auth.getUser();
+  const { data: { user } } = await userClient.auth.getUser(jwt || undefined);
   if (!user) return new Response('Unauthorized', { status: 401, headers: corsHeaders });
 
   const body = await request.json();

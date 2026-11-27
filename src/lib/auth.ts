@@ -34,3 +34,25 @@ export function friendlyAuthError(raw: string, creating: boolean): string {
   }
   return msg;
 }
+
+/** Extracts the server-provided error body from a Supabase FunctionsHttpError response. */
+export async function readFunctionError(error: { message: string; context?: unknown }): Promise<string> {
+  const ctx = error.context;
+  if (ctx instanceof Response) {
+    try {
+      const text = (await ctx.clone().text()).trim();
+      if (text) {
+        try {
+          const json = JSON.parse(text) as { error?: string; message?: string };
+          if (json.error || json.message) return json.error || json.message!;
+        } catch {
+          return text;
+        }
+      }
+    } catch {
+      /* fall through to generic message */
+    }
+  }
+  return error.message;
+}
+

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bell, BellOff, Loader2, LogOut, Monitor, Moon, ShieldOff, Sun, User, Volume2, VolumeX, X } from 'lucide-react';
 import { ACCENTS, THEMES } from '../hooks/useSettings';
+import { readFunctionError } from '../lib/auth';
 import { askNotificationPermission, notificationsSupported, playPing } from '../lib/notify';
 import { supabase } from '../lib/supabase';
 import type { Profile, Settings, ThemeMode } from '../types/chat';
@@ -117,8 +118,10 @@ export default function SettingsSheet({
       body: { username: resetUsername.trim(), password: resetPassword },
     });
     setResetting(false);
-    if (error) showToast(error.message || 'Could not reset password');
-    else {
+    if (error) {
+      const msg = await readFunctionError(error);
+      showToast(msg || 'Could not reset password');
+    } else {
       setResetUsername('');
       setResetPassword('');
       showToast('Password reset');

@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import Avatar from './Avatar';
-import { usernameEmail } from '../lib/auth';
+import { readFunctionError, usernameEmail } from '../lib/auth';
 import { formatDuration, formatTime } from '../lib/format';
 import { isValidUsername, normalizeUsernameInput, USERNAME_HELP } from '../lib/query';
 import { supabase } from '../lib/supabase';
@@ -174,18 +174,31 @@ export default function ProfileSheet({
     let updatedProfile: Profile = { ...profile };
 
     if (usernameChanged) {
-      const { data, error } = await supabase.functions.invoke('update-username', {
-        body: { username: cleanUser, email: usernameEmail(cleanUser) },
+      const { data: renamedRow, error: rpcErr } = await supabase.rpc('change_my_username', {
+        new_username: cleanUser,
       });
-      if (error) {
+      if (!rpcErr && renamedRow) {
+        updatedProfile = { ...updatedProfile, username: (renamedRow as Profile).username };
+        void supabase.auth.refreshSession().catch(() => {});
+      } else if (rpcErr && !/change_my_username|PGRST202/i.test(rpcErr.message)) {
         setSaving(false);
-        const detail = /FunctionsFetchError|Failed to fetch|not found/i.test(error.message)
-          ? 'Username service is not deployed yet. Ask the site admin to deploy update-username.'
-          : error.message || 'Could not update username';
-        showToast?.(detail);
+        showToast?.(rpcErr.message || 'Could not update username');
         return;
+      } else {
+        const { data, error } = await supabase.functions.invoke('update-username', {
+          body: { username: cleanUser, email: usernameEmail(cleanUser) },
+        });
+        if (error) {
+          setSaving(false);
+          const msg = await readFunctionError(error);
+          const detail = /FunctionsFetchError|Failed to fetch|not found/i.test(msg)
+            ? 'Run supabase/01_setup.sql in Supabase (or deploy update-username) to change usernames.'
+            : msg || 'Could not update username';
+          showToast?.(detail);
+          return;
+        }
+        updatedProfile = { ...updatedProfile, username: data.username };
       }
-      updatedProfile = { ...updatedProfile, username: data.username };
     }
 
     const { data: savedRow, error: saveErr } = await supabase.rpc('update_my_profile', {

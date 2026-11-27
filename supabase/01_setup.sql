@@ -438,6 +438,67 @@ as $$
   where id = auth.uid()
 $$;
 
+-- Updates username on profiles, auth.users email/metadata, and auth.identities directly in Postgres.
+create or replace function public.change_my_username(new_username text)
+returns public.profiles language plpgsql security definer set search_path = public, auth
+as $$
+declare
+  me_id uuid := auth.uid();
+  clean_name text := regexp_replace(trim(coalesce(new_username, '')), '^@+', '');
+  new_email text;
+  updated public.profiles;
+begin
+  if me_id is null then
+    raise exception 'Not authenticated';
+  end if;
+  if not public.is_valid_username(clean_name) then
+    raise exception 'Usernames must be 2-24 characters using letters, numbers, dots, dashes, or underscores (no "..", leading/trailing dots, or spaces).';
+  end if;
+  if exists (
+    select 1 from public.profiles
+    where lower(username) = lower(clean_name) and id <> me_id
+  ) then
+    raise exception 'That username is already taken.';
+  end if;
+
+  new_email := 'duochat.' || lower(clean_name) || '@gmail.com';
+  if exists (
+    select 1 from auth.users
+    where lower(email) = new_email and id <> me_id
+  ) then
+    raise exception 'That username is already taken.';
+  end if;
+
+  update auth.users
+  set email = new_email,
+      email_confirmed_at = coalesce(email_confirmed_at, now()),
+      raw_user_meta_data = jsonb_set(coalesce(raw_user_meta_data, '{}'::jsonb), '{username}', to_jsonb(clean_name), true),
+      updated_at = now()
+  where id = me_id;
+
+  update auth.identities
+  set identity_data = jsonb_set(
+        jsonb_set(coalesce(identity_data, '{}'::jsonb), '{email}', to_jsonb(new_email), true),
+        '{email_verified}',
+        'true'::jsonb,
+        true
+      ),
+      provider_id = case
+        when provider = 'email' and position('@' in provider_id) > 0 then new_email
+        else provider_id
+      end,
+      updated_at = now()
+  where user_id = me_id and provider = 'email';
+
+  update public.profiles
+  set username = clean_name
+  where id = me_id
+  returning * into updated;
+
+  return updated;
+end;
+$$;
+
 create or replace function public.open_conversation(target_user_id uuid)
 returns public.conversations language plpgsql security definer set search_path = public
 as $$
@@ -730,6 +791,7 @@ grant execute on function public.username_available(text)             to anon, a
 revoke all on function public.ensure_my_profile()                     from public, anon;
 revoke all on function public.update_my_profile(text, text, text, text) from public, anon;
 revoke all on function public.set_my_avatar(text, text)               from public, anon;
+revoke all on function public.change_my_username(text)                 from public, anon;
 revoke all on function public.open_conversation(uuid)                 from public, anon;
 revoke all on function public.delete_conversation(uuid)               from public, anon;
 revoke all on function public.pin_conversation_message(uuid, uuid)    from public, anon;
@@ -748,6 +810,7 @@ revoke all on function public.purge_expired_view_once(uuid[])         from publi
 grant execute on function public.ensure_my_profile()                  to authenticated;
 grant execute on function public.update_my_profile(text, text, text, text) to authenticated;
 grant execute on function public.set_my_avatar(text, text)            to authenticated;
+grant execute on function public.change_my_username(text)             to authenticated;
 grant execute on function public.open_conversation(uuid)              to authenticated;
 grant execute on function public.delete_conversation(uuid)            to authenticated;
 grant execute on function public.pin_conversation_message(uuid, uuid) to authenticated;

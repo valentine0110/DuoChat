@@ -3,7 +3,6 @@ import { EyeOff, ImagePlus, Mic, Paperclip, Reply, Send, Square, Sticker, Trash2
 import VoicePlayer from './VoicePlayer';
 import {
   ALLOWED_FILE_TYPES,
-  ALLOWED_IMAGE_TYPES,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
   extensionForAudio,
@@ -16,6 +15,7 @@ import {
   validateAttachment,
   validateImage,
 } from '../lib/image';
+import { BUILTIN_STICKERS, type BuiltinSticker, renderStickerToFile } from '../lib/stickers';
 import { formatDuration, previewOf } from '../lib/format';
 import type { OutgoingMessage } from '../hooks/useConversation';
 import type { Message } from '../types/chat';
@@ -91,6 +91,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   const [attachment, setAttachment] = useState<PendingImage | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [stickersOpen, setStickersOpen] = useState(false);
+  const [stickerTab, setStickerTab] = useState<'emoji' | 'stickers'>('emoji');
   const [recording, setRecording] = useState(false);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
   const [viewOnce, setViewOnce] = useState(false);
@@ -570,6 +571,86 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
     moveCaretToEnd(el);
   };
 
+  const pickBuiltinSticker = async (sticker: BuiltinSticker) => {
+    setStickersOpen(false);
+    try {
+      const file = await renderStickerToFile(sticker);
+      await attach(file);
+    } catch {
+      onError('Could not attach that sticker.');
+    }
+  };
+
+  const renderStickerPopover = () => (
+    <div className="absolute bottom-12 left-0 z-30 w-64 rounded-2xl border border-line-strong bg-surface p-2.5 shadow-2xl animate-pop">
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-elevated p-1 mb-2 border border-line">
+        <button
+          type="button"
+          onClick={() => setStickerTab('emoji')}
+          className={`py-1 rounded-lg text-xs font-semibold transition ${
+            stickerTab === 'emoji' ? 'bg-surface text-ink shadow-sm border border-line' : 'text-muted hover:text-ink'
+          }`}
+        >
+          Emoji
+        </button>
+        <button
+          type="button"
+          onClick={() => setStickerTab('stickers')}
+          className={`py-1 rounded-lg text-xs font-semibold transition ${
+            stickerTab === 'stickers' ? 'bg-surface text-ink shadow-sm border border-line' : 'text-muted hover:text-ink'
+          }`}
+        >
+          Stickers
+        </button>
+      </div>
+
+      {stickerTab === 'emoji' ? (
+        <div className="grid grid-cols-4 gap-1">
+          {QUICK_STICKERS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => pickQuickSticker(s)}
+              className="rounded-lg p-2 text-2xl hover:bg-elevated transition"
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-0.5">
+          {BUILTIN_STICKERS.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => void pickBuiltinSticker(st)}
+              style={{ backgroundImage: `linear-gradient(135deg, ${st.bg[0]}, ${st.bg[1]})` }}
+              className="flex flex-col items-center justify-center rounded-xl p-2 text-white shadow-sm hover:opacity-90 active:scale-95 transition"
+              aria-label={`Sticker ${st.label}`}
+            >
+              <span className="text-2xl leading-none">{st.emoji}</span>
+              <span className="mt-1 rounded-full bg-slate-950/65 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide">
+                {st.text}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => {
+          setStickersOpen(false);
+          fileRef.current?.click();
+        }}
+        className="mt-2 w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-elevated hover:bg-elevated-hover border border-line py-2 text-xs font-semibold text-ink transition"
+      >
+        <ImagePlus className="w-3.5 h-3.5 text-accent-fg" />
+        Pick GIF or sticker from device
+      </button>
+    </div>
+  );
+
   const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice) || Boolean(attachment);
 
   return (
@@ -671,7 +752,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
       <input
         ref={fileRef}
         type="file"
-        accept={ALLOWED_IMAGE_TYPES.join(',')}
+        accept="image/*"
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) void attach(file);
@@ -755,7 +836,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
               <Paperclip className="h-5 w-5" />
             </button>
             {toolsOpen && (
-              <div className="absolute bottom-12 left-0 z-30 grid w-44 grid-cols-2 gap-1 rounded-xl border border-line-strong bg-surface p-1.5 shadow-xl">
+              <div className="absolute bottom-12 left-0 z-30 grid w-48 grid-cols-2 gap-1 rounded-xl border border-line-strong bg-surface p-1.5 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -780,11 +861,12 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
                   type="button"
                   onClick={() => {
                     setToolsOpen(false);
+                    setStickerTab('stickers');
                     setStickersOpen(true);
                   }}
                   className="rounded-lg px-2 py-2 text-xs font-medium text-ink hover:bg-elevated"
                 >
-                  Emoji
+                  Stickers
                 </button>
                 <button
                   type="button"
@@ -798,20 +880,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
                 </button>
               </div>
             )}
-            {stickersOpen && (
-              <div className="absolute bottom-12 left-0 z-30 grid w-44 grid-cols-4 gap-1 rounded-xl border border-line-strong bg-surface p-2 shadow-xl">
-                {QUICK_STICKERS.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => pickQuickSticker(s)}
-                    className="rounded-lg p-2 text-2xl hover:bg-elevated"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            )}
+            {stickersOpen && renderStickerPopover()}
           </div>
 
           <button
@@ -837,25 +906,12 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
               type="button"
               onClick={() => setStickersOpen((v) => !v)}
               aria-label="Send emoji"
-              title="Send emoji"
+              title="Emoji & stickers"
               className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-elevated hover:bg-elevated-hover border border-line-strong text-secondary hover:text-ink transition active:scale-95"
             >
               <Sticker className="w-5 h-5" />
             </button>
-            {stickersOpen && (
-              <div className="absolute bottom-12 left-0 z-30 grid grid-cols-4 gap-1 w-44 p-2 rounded-xl bg-surface border border-line-strong shadow-xl">
-                {QUICK_STICKERS.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => pickQuickSticker(s)}
-                    className="p-2 text-2xl hover:bg-elevated rounded-lg"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            )}
+            {stickersOpen && renderStickerPopover()}
           </div>
           <button
             type="button"
