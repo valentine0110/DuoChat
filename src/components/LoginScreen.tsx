@@ -14,6 +14,7 @@ export default function LoginScreen({ loading, error, onClearError, onSubmit }: 
   const [password, setPassword] = useState('');
   const [create, setCreate] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
 
   const cleanName = name.trim().replace(/^@+/, '');
   const usernameInvalid = create && cleanName.length > 0 && !isValidUsername(cleanName);
@@ -54,6 +55,7 @@ export default function LoginScreen({ loading, error, onClearError, onSubmit }: 
             type="button"
             onClick={() => {
               setCreate(true);
+              setShowHelp(false);
               onClearError();
             }}
             className={`py-2 rounded-lg text-xs font-semibold transition ${
@@ -141,6 +143,25 @@ export default function LoginScreen({ loading, error, onClearError, onSubmit }: 
           {loading && <Loader2 className="w-4 h-4 animate-spin" />}
           {loading ? 'Connecting…' : create ? 'Create account' : 'Sign in'}
         </button>
+
+        {!create && (
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => setShowHelp((v) => !v)}
+              className="text-xs font-medium text-muted hover:text-ink transition"
+            >
+              {showHelp ? 'Hide password help' : 'Forgot your password?'}
+            </button>
+            {showHelp && (
+              <p className="mt-2 rounded-xl bg-elevated border border-line p-3 text-left text-xs text-secondary leading-relaxed">
+                DuoChat accounts do not collect real email addresses. If you are locked out, ask a workspace admin to
+                reset your password under <strong className="text-ink">Settings → Admin password reset</strong>. Once
+                signed in, you can change your password anytime under <strong className="text-ink">Settings → Change password</strong>.
+              </p>
+            )}
+          </div>
+        )}
       </form>
     </div>
   );

@@ -8,6 +8,7 @@ import {
   FileText,
   Hash,
   Image as ImageIcon,
+  KeyRound,
   Loader2,
   MessageCircle,
   Mic,
@@ -20,8 +21,9 @@ import {
 } from 'lucide-react';
 import Avatar from './Avatar';
 import { readFunctionError, usernameEmail } from '../lib/auth';
-import { formatDuration, formatTime } from '../lib/format';
+import { formatDuration, formatLastSeen, formatTime } from '../lib/format';
 import { isValidUsername, normalizeUsernameInput, USERNAME_HELP } from '../lib/query';
+import { getSignedUrl, resolveProfileAvatar } from '../lib/storage';
 import { supabase } from '../lib/supabase';
 import type { BannerColor, Message, Profile } from '../types/chat';
 
@@ -32,12 +34,14 @@ interface Props {
   messages?: Message[];
   onClose: () => void;
   onProfileUpdated?: (profile: Profile) => void;
+  onChangePassword?: () => void;
   onMessage?: () => void;
   onSearch?: () => void;
   onClearChat?: () => void;
   onDeleteChat?: () => void;
   onBlock?: () => void;
   onOpenMedia?: (msg: Message) => void;
+  onLoadMediaHistory?: (kind: 'media' | 'files') => Promise<Message[]>;
   showToast?: (message: string) => void;
 }
 
@@ -60,12 +64,14 @@ export default function ProfileSheet({
   messages = [],
   onClose,
   onProfileUpdated,
+  onChangePassword,
   onMessage,
   onSearch,
   onClearChat,
   onDeleteChat,
   onBlock,
   onOpenMedia,
+  onLoadMediaHistory,
   showToast,
 }: Props) {
   const [editing, setEditing] = useState(false);
@@ -78,6 +84,10 @@ export default function ProfileSheet({
   const [bannerColor, setBannerColor] = useState<string>(profile.banner_color || 'indigo');
   const [newUsername, setNewUsername] = useState(profile.username);
   const [saving, setSaving] = useState(false);
+  const [resolvedAvatar, setResolvedAvatar] = useState<string | null>(profile.avatar_url ?? null);
+  const [remoteMedia, setRemoteMedia] = useState<Message[] | null>(null);
+  const [remoteFiles, setRemoteFiles] = useState<Message[] | null>(null);
+  const [loadingRemote, setLoadingRemote] = useState(false);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -87,7 +97,39 @@ export default function ProfileSheet({
     setBio(profile.bio ?? '');
     setBannerColor(profile.banner_color || 'indigo');
     setNewUsername(profile.username);
+    setResolvedAvatar(profile.avatar_url ?? null);
+    setRemoteMedia(null);
+    setRemoteFiles(null);
+    let alive = true;
+    if (profile.avatar_path) {
+      void resolveProfileAvatar(profile).then((hydrated) => {
+        if (alive && hydrated?.avatar_url) setResolvedAvatar(hydrated.avatar_url);
+      });
+    }
+    return () => {
+      alive = false;
+    };
   }, [profile]);
+
+  useEffect(() => {
+    if (!onLoadMediaHistory || (tab !== 'media' && tab !== 'files')) return;
+    if (tab === 'media' && remoteMedia !== null) return;
+    if (tab === 'files' && remoteFiles !== null) return;
+    let alive = true;
+    setLoadingRemote(true);
+    void onLoadMediaHistory(tab)
+      .then((rows) => {
+        if (!alive) return;
+        if (tab === 'media') setRemoteMedia(rows);
+        else setRemoteFiles(rows);
+      })
+      .finally(() => {
+        if (alive) setLoadingRemote(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab, onLoadMediaHistory, remoteMedia, remoteFiles]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -100,23 +142,29 @@ export default function ProfileSheet({
   const activeBanner =
     BANNERS.find((b) => b.id === (editing ? bannerColor : profile.banner_color || 'indigo')) ?? BANNERS[0];
 
-  const sharedMedia = useMemo(
-    () =>
-      messages
-        .filter((m) => !m.is_view_once && (Boolean(m.image_url) || (Boolean(m.file_url) && m.file_type === 'image/gif')))
-        .slice()
-        .reverse(),
-    [messages]
-  );
+  const sharedMedia = useMemo(() => {
+    const local = messages
+      .filter((m) => !m.is_view_once && (Boolean(m.image_url) || (Boolean(m.file_url) && m.file_type === 'image/gif')))
+      .slice()
+      .reverse();
+    if (!remoteMedia || remoteMedia.length === 0) return local;
+    const seen = new Set(local.map((m) => m.id));
+    return [...local, ...remoteMedia.filter((m) => !seen.has(m.id))].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  }, [messages, remoteMedia]);
 
-  const sharedFiles = useMemo(
-    () =>
-      messages
-        .filter((m) => (Boolean(m.file_url) && m.file_type !== 'image/gif') || Boolean(m.audio_url))
-        .slice()
-        .reverse(),
-    [messages]
-  );
+  const sharedFiles = useMemo(() => {
+    const local = messages
+      .filter((m) => (Boolean(m.file_url) && m.file_type !== 'image/gif') || Boolean(m.audio_url))
+      .slice()
+      .reverse();
+    if (!remoteFiles || remoteFiles.length === 0) return local;
+    const seen = new Set(local.map((m) => m.id));
+    return [...local, ...remoteFiles.filter((m) => !seen.has(m.id))].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  }, [messages, remoteFiles]);
 
   const copyFriendCode = () => {
     if (!navigator.clipboard) return showToast?.('Copy is not available in this browser');
@@ -146,17 +194,18 @@ export default function ProfileSheet({
       showToast?.(error.message);
       return;
     }
-    const { data } = await supabase.storage.from('profile-avatars').createSignedUrl(path, 60 * 60 * 24 * 30);
+    const freshUrl = await getSignedUrl('profile-avatars', path);
     const { error: profileErr } = await supabase.rpc('set_my_avatar', {
       new_path: path,
-      new_url: data?.signedUrl ?? null,
+      new_url: freshUrl,
     });
     setSaving(false);
     if (profileErr) {
       showToast?.(profileErr.message);
       return;
     }
-    onProfileUpdated?.({ ...profile, avatar_path: path, avatar_url: data?.signedUrl ?? null });
+    setResolvedAvatar(freshUrl);
+    onProfileUpdated?.({ ...profile, avatar_path: path, avatar_url: freshUrl });
     showToast?.('Profile photo updated');
   };
 
@@ -238,7 +287,14 @@ export default function ProfileSheet({
 
   const joined = new Date(profile.created_at).toLocaleDateString([], { month: 'long', year: 'numeric' });
   const heading = profile.display_name?.trim() || `@${profile.username}`;
-  const showMediaTabs = !isSelf && (sharedMedia.length > 0 || sharedFiles.length > 0 || Boolean(onSearch));
+  const effectiveOnline = online !== undefined ? online && profile.show_online_status !== false : undefined;
+  const statusLabel = effectiveOnline
+    ? 'Online'
+    : profile.show_online_status === false
+    ? 'Offline'
+    : formatLastSeen(profile.last_seen_at) || 'Offline';
+  const showMediaTabs =
+    !isSelf && (sharedMedia.length > 0 || sharedFiles.length > 0 || Boolean(onSearch) || Boolean(onLoadMediaHistory));
 
   return (
     <div
@@ -278,7 +334,7 @@ export default function ProfileSheet({
         <div className="relative px-5 pb-6">
           <div className="-mt-11 flex items-end justify-between gap-3">
             <div className="relative">
-              <Avatar name={profile.username} url={profile.avatar_url} size="xl" online={online} />
+              <Avatar name={profile.username} url={resolvedAvatar} size="xl" online={effectiveOnline} />
               {isSelf && (
                 <>
                   <input
@@ -476,16 +532,16 @@ export default function ProfileSheet({
               <div className="pt-3">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-xl font-bold tracking-tight text-ink">{heading}</h2>
-                  {online !== undefined && (
+                  {effectiveOnline !== undefined && (
                     <span
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        online
+                        effectiveOnline
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : 'bg-elevated text-muted'
                       }`}
                     >
-                      <span className={`w-1.5 h-1.5 rounded-full ${online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                      {online ? 'Online' : 'Offline'}
+                      <span className={`w-1.5 h-1.5 rounded-full ${effectiveOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                      {statusLabel}
                     </span>
                   )}
                 </div>
@@ -574,6 +630,23 @@ export default function ProfileSheet({
                       </div>
                     </div>
                   </div>
+
+                  {isSelf && onChangePassword && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onChangePassword();
+                      }}
+                      className="w-full flex items-center justify-between gap-3 rounded-2xl border border-line bg-elevated/60 hover:bg-elevated px-3.5 py-3 text-left transition"
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <KeyRound className="h-4 w-4 text-accent-fg shrink-0" />
+                        <span className="text-sm font-semibold text-ink">Change password</span>
+                      </span>
+                      <span className="text-xs font-semibold text-accent-fg">Security →</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -581,8 +654,12 @@ export default function ProfileSheet({
                 <div className="mt-4">
                   {sharedMedia.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-line-strong p-6 text-center text-xs text-muted">
-                      <ImageIcon className="w-6 h-6 mx-auto mb-2 opacity-60" />
-                      No shared photos or GIFs in loaded messages yet.
+                      {loadingRemote ? (
+                        <Loader2 className="w-5 h-5 mx-auto mb-2 animate-spin opacity-70" />
+                      ) : (
+                        <ImageIcon className="w-6 h-6 mx-auto mb-2 opacity-60" />
+                      )}
+                      {loadingRemote ? 'Loading shared media…' : 'No shared photos or GIFs yet.'}
                     </div>
                   ) : (
                     <div className="grid grid-cols-3 gap-1.5">
@@ -612,8 +689,12 @@ export default function ProfileSheet({
                 <div className="mt-4 space-y-2">
                   {sharedFiles.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-line-strong p-6 text-center text-xs text-muted">
-                      <FileText className="w-6 h-6 mx-auto mb-2 opacity-60" />
-                      No shared files or voice notes in loaded messages yet.
+                      {loadingRemote ? (
+                        <Loader2 className="w-5 h-5 mx-auto mb-2 animate-spin opacity-70" />
+                      ) : (
+                        <FileText className="w-6 h-6 mx-auto mb-2 opacity-60" />
+                      )}
+                      {loadingRemote ? 'Loading shared files…' : 'No shared files or voice notes yet.'}
                     </div>
                   ) : (
                     sharedFiles.map((m) => (

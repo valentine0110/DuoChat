@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { supabase } from '../lib/supabase';
-import { escapeLike, normalizeUsernameInput } from '../lib/query';
 import { timestampOf } from '../lib/format';
-import type { ChatSummary, Conversation, Message, PendingChat, Profile } from '../types/chat';
+import { escapeLike, normalizeUsernameInput } from '../lib/query';
+import { resolveProfileAvatar } from '../lib/storage';
+import { supabase } from '../lib/supabase';
+import type { ChatSummary, Conversation, ConversationPref, Message, PendingChat, Profile } from '../types/chat';
 
 export interface InviteResult {
   profile?: Profile;
@@ -10,14 +11,21 @@ export interface InviteResult {
   error?: string;
 }
 
+export interface ChatPrefPatch {
+  pinned?: boolean;
+  archived?: boolean;
+  muted?: boolean;
+  clearedBeforeAt?: string;
+}
+
 /**
- * Everything the home screen needs: conversations with their latest message and unread count,
- * pending invitations, and live updates. Also tells the sender "delivered" as soon as a message
- * reaches this device, and reports incoming messages so the app can ping / notify.
+ * Everything the home screen needs: conversations with latest message, unread count,
+ * dynamic avatar signing, per-chat preferences (pin/archive/mute/clear), pending invites,
+ * and live delivery receipts.
  */
 export function useChatList(
   me: Profile | null,
-  onIncoming: (msg: Message, fromName: string) => void
+  onIncoming: (msg: Message, fromName: string, muted?: boolean) => void
 ) {
   const sb = supabase;
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -32,48 +40,83 @@ export function useChatList(
 
   const loadChats = useCallback(async () => {
     if (!sb || !me) return;
-    const { data: convos, error } = await sb
-      .from('conversations')
-      .select('*')
-      .or(`user1_id.eq.${me.id},user2_id.eq.${me.id}`);
-    if (error || !convos) return;
+    const [convosRes, prefsRes] = await Promise.all([
+      sb
+        .from('conversations')
+        .select('*')
+        .or(`user1_id.eq.${me.id},user2_id.eq.${me.id}`),
+      sb
+        .from('conversation_prefs')
+        .select('*')
+        .eq('user_id', me.id),
+    ]);
+    if (convosRes.error || !convosRes.data) return;
 
-    const list = convos as Conversation[];
+    const list = convosRes.data as Conversation[];
+    const prefMap: Record<string, ConversationPref> = {};
+    if (!prefsRes.error && prefsRes.data) {
+      for (const pref of prefsRes.data as ConversationPref[]) {
+        prefMap[pref.conversation_id] = pref;
+      }
+    }
+
     const partnerIds = Array.from(new Set(list.map((c) => (c.user1_id === me.id ? c.user2_id : c.user1_id))));
     let partnerMap: Record<string, Profile> = {};
     if (partnerIds.length > 0) {
       const { data: partners } = await sb.from('profiles').select('*').in('id', partnerIds);
-      if (partners) partnerMap = Object.fromEntries((partners as Profile[]).map((p) => [p.id, p]));
+      if (partners) {
+        const resolved = await Promise.all(
+          (partners as Profile[]).map(async (p) => (await resolveProfileAvatar(p)) ?? p)
+        );
+        partnerMap = Object.fromEntries(resolved.map((p) => [p.id, p]));
+      }
     }
 
     const summaries: ChatSummary[] = await Promise.all(
       list.map(async (c) => {
-        const [lastRes, unreadRes] = await Promise.all([
-          sb
-            .from('messages')
-            .select('*')
-            .eq('conversation_id', c.id)
-            .order('created_at', { ascending: false })
-            .limit(1),
-          sb
-            .from('messages')
-            .select('id', { count: 'exact', head: true })
-            .eq('conversation_id', c.id)
-            .neq('sender_id', me.id)
-            .is('read_at', null),
-        ]);
+        const pref = prefMap[c.id];
+        const cutoff = pref?.cleared_before_at ?? null;
+
+        let lastQuery = sb
+          .from('messages')
+          .select('*')
+          .eq('conversation_id', c.id)
+          .order('created_at', { ascending: false })
+          .limit(1);
+        let unreadQuery = sb
+          .from('messages')
+          .select('id', { count: 'exact', head: true })
+          .eq('conversation_id', c.id)
+          .neq('sender_id', me.id)
+          .is('read_at', null);
+
+        if (cutoff) {
+          lastQuery = lastQuery.gt('created_at', cutoff);
+          unreadQuery = unreadQuery.gt('created_at', cutoff);
+        }
+
+        const [lastRes, unreadRes] = await Promise.all([lastQuery, unreadQuery]);
         const partnerId = c.user1_id === me.id ? c.user2_id : c.user1_id;
         return {
           ...c,
           partner: partnerMap[partnerId],
           last: ((lastRes.data?.[0] as Message | undefined) ?? null),
           unread: unreadRes.count ?? 0,
+          pinnedAt: pref?.pinned_at ?? null,
+          archived: pref?.archived ?? false,
+          muted: pref?.muted ?? false,
+          clearedBeforeAt: cutoff,
         };
       })
     );
 
     const activity = (c: ChatSummary) => timestampOf(c.last ?? c);
-    summaries.sort((a, b) => activity(b) - activity(a));
+    summaries.sort((a, b) => {
+      const pinA = a.pinnedAt ? new Date(a.pinnedAt).getTime() : 0;
+      const pinB = b.pinnedAt ? new Date(b.pinnedAt).getTime() : 0;
+      if (pinA !== pinB) return pinB - pinA;
+      return activity(b) - activity(a);
+    });
     setChats(summaries);
     setLoaded(true);
 
@@ -97,7 +140,6 @@ export function useChatList(
     reloadTimer.current = window.setTimeout(() => void loadChats(), 350);
   }, [loadChats]);
 
-  // Initial load + structural changes (new/updated/deleted conversations, profile updates)
   useEffect(() => {
     setChats([]);
     setPending([]);
@@ -133,9 +175,7 @@ export function useChatList(
         { event: 'DELETE', schema: 'public', table: 'conversations' },
         (payload) => {
           const deletedId = (payload.old as { id?: string }).id;
-          if (deletedId) {
-            setChats((prev) => prev.filter((c) => c.id !== deletedId));
-          }
+          if (deletedId) setChats((prev) => prev.filter((c) => c.id !== deletedId));
         }
       )
       .on(
@@ -144,7 +184,12 @@ export function useChatList(
         (payload) => {
           const updated = payload.new as Profile;
           if (chatsRef.current.some((c) => c.partner?.id === updated.id)) {
-            setChats((prev) => prev.map((c) => (c.partner?.id === updated.id ? { ...c, partner: updated } : c)));
+            void resolveProfileAvatar(updated).then((hydrated) => {
+              if (!hydrated) return;
+              setChats((prev) =>
+                prev.map((c) => (c.partner?.id === hydrated.id ? { ...c, partner: hydrated } : c))
+              );
+            });
           }
         }
       )
@@ -172,7 +217,6 @@ export function useChatList(
     };
   }, [sb, me, loadChats, loadPending, scheduleReload]);
 
-  // Messages in any of my conversations: delivery receipts, unread counts, notifications
   const idsKey = chats
     .map((c) => c.id)
     .sort()
@@ -187,7 +231,11 @@ export function useChatList(
         if (msg.sender_id !== me.id) {
           void sb.rpc('mark_messages_delivered', { target_conversation_ids: [msg.conversation_id] });
           const chat = chatsRef.current.find((c) => c.id === msg.conversation_id);
-          onIncomingRef.current(msg, chat?.partner?.display_name || chat?.partner?.username || 'your friend');
+          onIncomingRef.current(
+            msg,
+            chat?.partner?.display_name || chat?.partner?.username || 'your friend',
+            chat?.muted
+          );
         }
         scheduleReload();
       })
@@ -199,7 +247,6 @@ export function useChatList(
     };
   }, [sb, me, idsKey, scheduleReload]);
 
-  /** Looks the person up; if they haven't joined yet, saves an invitation for their username. */
   const invite = useCallback(
     async (raw: string): Promise<InviteResult> => {
       if (!sb || !me) return {};
@@ -214,7 +261,7 @@ export function useChatList(
 
       const { data: existing, error: lookupErr } = await lookup();
       if (lookupErr) return { error: lookupErr.message };
-      if (existing) return { profile: existing as Profile };
+      if (existing) return { profile: (await resolveProfileAvatar(existing as Profile)) ?? (existing as Profile) };
 
       const { data, error } = await sb
         .from('pending_chats')
@@ -229,7 +276,7 @@ export function useChatList(
       const { data: justJoined } = await lookup();
       if (justJoined) {
         await sb.from('pending_chats').delete().eq('id', (data as PendingChat).id);
-        return { profile: justJoined as Profile };
+        return { profile: (await resolveProfileAvatar(justJoined as Profile)) ?? (justJoined as Profile) };
       }
 
       setPending((prev) => [data as PendingChat, ...prev]);
@@ -249,7 +296,6 @@ export function useChatList(
     [sb, me]
   );
 
-  /** Permanently removes a conversation and cleans up its media files in storage. */
   const removeChat = useCallback(
     async (conversationId: string): Promise<string | null> => {
       if (!sb || !me) return 'Not signed in';
@@ -290,5 +336,26 @@ export function useChatList(
     [sb, me]
   );
 
-  return { chats, pending, loaded, reload: loadChats, invite, cancelInvite, removeChat };
+  const setChatPref = useCallback(
+    async (conversationId: string, patch: ChatPrefPatch): Promise<string | null> => {
+      if (!sb || !me) return 'Not signed in';
+      const { error } = await sb.rpc('set_conversation_pref', {
+        target_conversation_id: conversationId,
+        p_pinned: patch.pinned ?? null,
+        p_archived: patch.archived ?? null,
+        p_muted: patch.muted ?? null,
+        p_cleared_before_at: patch.clearedBeforeAt ?? null,
+      });
+      if (error) {
+        return /set_conversation_pref|PGRST202/i.test(error.message)
+          ? 'Run the updated supabase/01_setup.sql script to pin, archive, mute, or clear for yourself.'
+          : error.message;
+      }
+      await loadChats();
+      return null;
+    },
+    [sb, me, loadChats]
+  );
+
+  return { chats, pending, loaded, reload: loadChats, invite, cancelInvite, removeChat, setChatPref };
 }

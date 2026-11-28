@@ -1,12 +1,14 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
+  BellOff,
   CheckSquare,
   ChevronDown,
-  ChevronUp,
+  Download,
   Eraser,
-  Forward,
+  EyeOff,
   Loader2,
   MoreVertical,
   Pin,
@@ -20,31 +22,41 @@ import {
   X,
 } from 'lucide-react';
 import Avatar from './Avatar';
+import ChatSearchBar from './ChatSearchBar';
 import Composer from './Composer';
 import ConfirmModal from './ConfirmModal';
-import Lightbox from './Lightbox';
 import MessageBubble from './MessageBubble';
-import ProfileSheet from './ProfileSheet';
 import { useConversation } from '../hooks/useConversation';
 import { useOnline } from '../hooks/useOnline';
-import { GROUP_GAP_MS, dayLabel, isSameDay, previewOf, timestampOf } from '../lib/format';
+import { formatChatExport, triggerTextDownload } from '../lib/exportChat';
+import { GROUP_GAP_MS, dayLabel, formatLastSeen, isSameDay, previewOf, timestampOf } from '../lib/format';
 import { extensionFor, extensionForAudio, normalizeAudioMime } from '../lib/image';
 import { supabase } from '../lib/supabase';
+import type { ChatPrefPatch } from '../hooks/useChatList';
 import type { ChatSummary, Conversation, Message, Profile } from '../types/chat';
+
+const ForwardModal = lazy(() => import('./ForwardModal'));
+const Lightbox = lazy(() => import('./Lightbox'));
+const ProfileSheet = lazy(() => import('./ProfileSheet'));
 
 interface Props {
   me: Profile;
   conversation: Conversation;
   chats?: ChatSummary[];
+  onlineUsers?: Set<string>;
+  clearedBeforeAt?: string | null;
+  muted?: boolean;
   embedded?: boolean;
   onBack: () => void;
   onRemoveChat: (conversationId: string) => Promise<string | null>;
+  onSetChatPref?: (conversationId: string, patch: ChatPrefPatch) => Promise<string | null>;
   onOpenSettings: () => void;
   showToast: (message: string) => void;
 }
 
 type Confirm =
   | { kind: 'clear' }
+  | { kind: 'clear_for_me' }
   | { kind: 'delete_chat' }
   | { kind: 'selected' }
   | { kind: 'single'; id: string }
@@ -61,18 +73,25 @@ export default function ChatScreen({
   me,
   conversation,
   chats = [],
+  onlineUsers,
+  clearedBeforeAt = null,
+  muted = false,
   embedded = false,
   onBack,
   onRemoveChat,
+  onSetChatPref,
   onOpenSettings,
   showToast,
 }: Props) {
-  const chat = useConversation(conversation, me);
+  const chat = useConversation(conversation, me, clearedBeforeAt);
   const { messages } = chat;
   const online = useOnline();
   const partner = conversation.partner;
   const partnerName = partner?.username ?? 'Chat';
   const partnerDisplay = partner?.display_name?.trim() || `@${partnerName}`;
+  const effectiveOnline = Boolean(
+    (chat.partnerOnline || (partner && onlineUsers?.has(partner.id))) && partner?.show_online_status !== false
+  );
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -99,6 +118,17 @@ export default function ChatScreen({
   const nearBottomRef = useRef(true);
   const prevIdsRef = useRef<{ first: string | null; last: string | null }>({ first: null, last: null });
   const anchorRef = useRef<{ height: number; top: number } | null>(null);
+
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = listRef.current;
@@ -352,6 +382,18 @@ export default function ChatScreen({
       else showToast(`Removed chat with @${partnerName}`);
       return;
     }
+    if (action.kind === 'clear_for_me') {
+      if (!onSetChatPref) return;
+      const err = await onSetChatPref(conversation.id, { clearedBeforeAt: new Date().toISOString() });
+      if (err) showToast(err);
+      else {
+        leaveSelection();
+        setEditingId(null);
+        setReplyTo(null);
+        showToast('Cleared older messages for you');
+      }
+      return;
+    }
     if (action.kind === 'clear') {
       if (await chat.clearAll()) {
         leaveSelection();
@@ -371,8 +413,24 @@ export default function ChatScreen({
     }
   };
 
+  const handleExport = async (format: 'txt' | 'json') => {
+    setMenuOpen(false);
+    showToast('Preparing export…');
+    const rows = await chat.exportAllMessages();
+    const { content, mime, filename } = formatChatExport(rows, partnerName, format);
+    triggerTextDownload(content, mime, filename);
+    showToast(`Exported ${rows.length} message${rows.length === 1 ? '' : 's'}`);
+  };
+
   const confirmProps = (() => {
     if (!confirm) return null;
+    if (confirm.kind === 'clear_for_me') {
+      return {
+        title: 'Clear older messages for you?',
+        body: `Hides older messages across your devices without deleting them for @${partnerName}.`,
+        confirmLabel: 'Clear for me',
+      };
+    }
     if (confirm.kind === 'clear') {
       return {
         title: 'Clear entire chat?',
@@ -405,15 +463,19 @@ export default function ChatScreen({
     return { title: 'Delete this message?', body: 'It will be deleted for both of you.', confirmLabel: 'Delete' };
   })();
 
+  const offlineLabel =
+    partner?.status_text ||
+    (partner?.show_online_status === false ? 'Offline' : formatLastSeen(partner?.last_seen_at)) ||
+    'Offline';
   const status = chat.partnerTyping
     ? { text: 'typing…', color: 'text-accent-fg font-medium' }
-    : chat.partnerOnline
+    : effectiveOnline
       ? {
           text: partner?.status_text ? `Online · ${partner.status_text}` : 'Online',
           color: 'text-emerald-600 dark:text-emerald-400 font-medium',
         }
       : {
-          text: partner?.status_text || 'Offline',
+          text: offlineLabel,
           color: 'text-muted',
         };
 
@@ -449,7 +511,7 @@ export default function ChatScreen({
             aria-label={`View @${partnerName}'s profile`}
             className="flex min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition hover:bg-elevated disabled:cursor-default"
           >
-            <Avatar name={partnerName} url={partner?.avatar_url} online={chat.partnerOnline} />
+            <Avatar name={partnerName} url={partner?.avatar_url} online={effectiveOnline} />
             <div className="min-w-0">
               <h1 className="text-base font-bold tracking-tight text-ink truncate">{partnerDisplay}</h1>
               <p className={`text-xs truncate ${status.color}`} aria-live="polite">
@@ -467,7 +529,7 @@ export default function ChatScreen({
               setSearchOpen((v) => !v);
             }}
             aria-label="Search messages"
-            title="Search messages"
+            title="Search messages (Ctrl+F)"
             className={`p-2.5 rounded-xl border transition ${
               searchOpen
                 ? 'bg-accent-600 border-accent-600 text-white'
@@ -488,7 +550,7 @@ export default function ChatScreen({
               <MoreVertical className="w-4 h-4" />
             </button>
             {menuOpen && (
-              <div className="absolute right-0 top-12 z-30 w-52 rounded-2xl border border-line-strong bg-surface p-1.5 shadow-2xl animate-pop">
+              <div className="absolute right-0 top-12 z-30 w-56 rounded-2xl border border-line-strong bg-surface p-1.5 shadow-2xl animate-pop">
                 {partner && (
                   <button
                     type="button"
@@ -514,6 +576,37 @@ export default function ChatScreen({
                   <CheckSquare className="w-4 h-4 text-muted" />
                   {selectionMode ? 'Done selecting' : 'Select messages'}
                 </button>
+                {onSetChatPref && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void onSetChatPref(conversation.id, { muted: !muted });
+                    }}
+                    className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-ink hover:bg-elevated text-left"
+                  >
+                    {muted ? <Bell className="w-4 h-4 text-muted" /> : <BellOff className="w-4 h-4 text-muted" />}
+                    {muted ? 'Unmute alerts' : 'Mute alerts'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={messages.length === 0}
+                  onClick={() => void handleExport('txt')}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-ink hover:bg-elevated disabled:opacity-40 text-left"
+                >
+                  <Download className="w-4 h-4 text-muted" />
+                  Export chat (.txt)
+                </button>
+                <button
+                  type="button"
+                  disabled={messages.length === 0}
+                  onClick={() => void handleExport('json')}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-ink hover:bg-elevated disabled:opacity-40 text-left"
+                >
+                  <Download className="w-4 h-4 text-muted" />
+                  Export chat (.json)
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -526,6 +619,20 @@ export default function ChatScreen({
                   Settings & theme
                 </button>
                 <div className="my-1 border-t border-line" />
+                {onSetChatPref && (
+                  <button
+                    type="button"
+                    disabled={messages.length === 0}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setConfirm({ kind: 'clear_for_me' });
+                    }}
+                    className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-secondary hover:bg-elevated disabled:opacity-40 text-left"
+                  >
+                    <EyeOff className="w-4 h-4 text-muted" />
+                    Clear for me
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={messages.length === 0}
@@ -536,7 +643,7 @@ export default function ChatScreen({
                   className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-secondary hover:bg-elevated disabled:opacity-40 text-left"
                 >
                   <Eraser className="w-4 h-4 text-muted" />
-                  Clear messages
+                  Clear for both
                 </button>
                 <button
                   type="button"
@@ -569,52 +676,19 @@ export default function ChatScreen({
       </header>
 
       {searchOpen && (
-        <div className="px-3 sm:px-5 py-2 bg-surface border-b border-line flex items-center gap-2">
-          <Search className="w-4 h-4 text-muted shrink-0" />
-          <input
-            type="search"
-            autoFocus
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search in loaded messages…"
-            aria-label="Search in chat"
-            className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
-          />
-          {cleanSearch && (
-            <span className="text-xs font-medium text-muted tabular-nums shrink-0">
-              {searchMatches.length ? `${matchPos + 1}/${searchMatches.length}` : '0 results'}
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={searchMatches.length === 0}
-            onClick={() => stepMatch(1)}
-            aria-label="Previous match"
-            className="p-1.5 rounded-lg bg-elevated hover:bg-elevated-hover disabled:opacity-40 text-secondary"
-          >
-            <ChevronUp className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            disabled={searchMatches.length === 0}
-            onClick={() => stepMatch(-1)}
-            aria-label="Next match"
-            className="p-1.5 rounded-lg bg-elevated hover:bg-elevated-hover disabled:opacity-40 text-secondary"
-          >
-            <ChevronDown className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen(false);
-              setSearchQuery('');
-            }}
-            aria-label="Close search"
-            className="p-1.5 rounded-lg hover:bg-elevated text-muted hover:text-ink"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <ChatSearchBar
+          loadedMatches={searchMatches}
+          matchPos={matchPos}
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          onStepMatch={stepMatch}
+          onSearchHistory={chat.searchHistory}
+          onJumpToMessage={jumpToMessage}
+          onClose={() => {
+            setSearchOpen(false);
+            setSearchQuery('');
+          }}
+        />
       )}
 
       {chat.pinnedMessage && (
@@ -815,6 +889,7 @@ export default function ChatScreen({
                       onImageLoad={() => nearBottomRef.current && scrollToBottom(false)}
                       onRetry={chat.retry}
                       onDiscard={chat.discardFailed}
+                      onRefreshMedia={chat.refreshMediaUrl}
                     />
                   </Fragment>
                 );
@@ -857,6 +932,7 @@ export default function ChatScreen({
       </div>
 
       <Composer
+        conversationId={conversation.id}
         placeholder={`Message @${partnerName}…`}
         replyTo={replyTo}
         onCancelReply={() => setReplyTo(null)}
@@ -873,76 +949,42 @@ export default function ChatScreen({
       )}
 
       {forwardingMsg && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-          onClick={() => !forwardingToId && setForwardingMsg(null)}
-          role="presentation"
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label="Forward message"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-[1.5rem] sm:rounded-[1.5rem] border border-line-strong bg-surface p-5 shadow-2xl animate-sheet space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-ink flex items-center gap-2">
-                <Forward className="w-4 h-4 text-accent-fg" />
-                Forward to…
-              </h2>
-              <button
-                type="button"
-                onClick={() => setForwardingMsg(null)}
-                aria-label="Close"
-                className="p-1.5 rounded-lg hover:bg-elevated text-muted hover:text-ink"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="max-h-64 overflow-y-auto space-y-1.5">
-              {chats.map((c) => {
-                const name = c.partner?.display_name || `@${c.partner?.username ?? 'Chat'}`;
-                const busy = forwardingToId === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    disabled={Boolean(forwardingToId)}
-                    onClick={() => void forwardToChat(c)}
-                    className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-elevated hover:bg-elevated-hover border border-line text-left transition disabled:opacity-60"
-                  >
-                    <Avatar name={c.partner?.username ?? '?'} url={c.partner?.avatar_url} size="sm" />
-                    <span className="min-w-0 flex-1 text-sm font-semibold text-ink truncate">{name}</span>
-                    {busy && <Loader2 className="w-4 h-4 animate-spin text-accent-fg" />}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        </div>
+        <Suspense fallback={null}>
+          <ForwardModal
+            chats={chats}
+            forwardingToId={forwardingToId}
+            onSelect={(c) => void forwardToChat(c)}
+            onClose={() => setForwardingMsg(null)}
+          />
+        </Suspense>
       )}
 
       {lightbox && (
-        <Lightbox
-          url={lightbox.url}
-          note={lightbox.viewOnce ? 'View-once photo. It disappears for good when you close it.' : undefined}
-          onClose={closeLightbox}
-        />
+        <Suspense fallback={null}>
+          <Lightbox
+            url={lightbox.url}
+            note={lightbox.viewOnce ? 'View-once photo. It disappears for good when you close it.' : undefined}
+            onClose={closeLightbox}
+          />
+        </Suspense>
       )}
 
       {showProfile && partner && (
-        <ProfileSheet
-          profile={partner}
-          online={chat.partnerOnline}
-          messages={messages}
-          onClose={() => setShowProfile(false)}
-          onSearch={() => setSearchOpen(true)}
-          onClearChat={messages.length > 0 ? () => setConfirm({ kind: 'clear' }) : undefined}
-          onDeleteChat={() => setConfirm({ kind: 'delete_chat' })}
-          onBlock={() => setConfirm({ kind: 'block' })}
-          onOpenMedia={(m) => void openImage(m)}
-          showToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <ProfileSheet
+            profile={partner}
+            online={effectiveOnline}
+            messages={messages}
+            onClose={() => setShowProfile(false)}
+            onSearch={() => setSearchOpen(true)}
+            onClearChat={messages.length > 0 ? () => setConfirm({ kind: 'clear' }) : undefined}
+            onDeleteChat={() => setConfirm({ kind: 'delete_chat' })}
+            onBlock={() => setConfirm({ kind: 'block' })}
+            onOpenMedia={(m) => void openImage(m)}
+            onLoadMediaHistory={chat.loadMediaHistory}
+            showToast={showToast}
+          />
+        </Suspense>
       )}
     </div>
   );

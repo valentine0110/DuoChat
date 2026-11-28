@@ -72,3 +72,21 @@ export function formatDuration(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+/** Formats a last-seen ISO timestamp into concise human text (e.g. "last seen 5m ago"). */
+export function formatLastSeen(iso: string | null | undefined): string {
+  if (!iso) return 'Offline';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return 'Offline';
+  const diffMs = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return 'last seen just now';
+  if (mins < 60) return `last seen ${mins}m ago`;
+  const d = new Date(ts);
+  if (isSameDay(d, new Date())) return `last seen today at ${formatTime(iso)}`;
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (isSameDay(d, yesterday)) return `last seen yesterday at ${formatTime(iso)}`;
+  return `last seen ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
+}
+
+

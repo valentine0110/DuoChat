@@ -9,7 +9,10 @@
     "preview": "vite preview",
     "deploy": "npm run build && npx wrangler pages deploy dist --project-name=duochat",
     "pages:dev": "npm run build && npx wrangler pages dev dist",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "test:unit": "node scripts/run-tests.mjs",
+    "test:e2e": "node scripts/run-tests.mjs --e2e"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",

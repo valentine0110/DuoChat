@@ -17,7 +17,13 @@ export const THEMES: { value: ThemeMode; label: string }[] = [
   { value: 'dark', label: 'Dark' },
 ];
 
-const DEFAULTS: Settings = { sound: true, notifications: false, accent: 'indigo', theme: 'system' };
+const DEFAULTS: Settings = {
+  sound: true,
+  notifications: false,
+  accent: 'indigo',
+  theme: 'system',
+  showOnlineStatus: true,
+};
 
 function load(): Settings {
   try {
@@ -34,6 +40,8 @@ function load(): Settings {
         notifications: typeof parsed.notifications === 'boolean' ? parsed.notifications : DEFAULTS.notifications,
         accent,
         theme,
+        showOnlineStatus:
+          typeof parsed.showOnlineStatus === 'boolean' ? parsed.showOnlineStatus : DEFAULTS.showOnlineStatus,
       };
     }
   } catch {

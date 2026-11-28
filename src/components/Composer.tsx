@@ -1,26 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EyeOff, ImagePlus, Mic, Paperclip, Reply, Send, Square, Sticker, Trash2, X } from 'lucide-react';
+import StickerDrawer from './StickerDrawer';
 import VoicePlayer from './VoicePlayer';
+import { useVoiceRecorder, type VoiceRecordingResult } from '../hooks/useVoiceRecorder';
+import { loadDraft, saveDraft } from '../lib/drafts';
+import { formatDuration, previewOf } from '../lib/format';
 import {
   ALLOWED_FILE_TYPES,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
-  extensionForAudio,
   findImageFileInDataTransfer,
   findStandaloneHtmlImage,
   imageSourceToFile,
-  normalizeAudioMime,
   normalizeImageFile,
   prepareImage,
   validateAttachment,
   validateImage,
 } from '../lib/image';
-import { BUILTIN_STICKERS, type BuiltinSticker, renderStickerToFile } from '../lib/stickers';
-import { formatDuration, previewOf } from '../lib/format';
 import type { OutgoingMessage } from '../hooks/useConversation';
 import type { Message } from '../types/chat';
 
 interface Props {
+  conversationId?: string;
   placeholder: string;
   replyTo: Message | null;
   onCancelReply: () => void;
@@ -41,17 +42,6 @@ interface PendingVoice {
 }
 
 const MAX_TEXT_LENGTH = 4000;
-const MAX_VOICE_BYTES = 10 * 1024 * 1024;
-const MAX_VOICE_DURATION_MS = 595_000;
-const AUDIO_MIME_CANDIDATES = [
-  'audio/mp4;codecs=mp4a.40.2',
-  'audio/mp4',
-  'audio/webm;codecs=opus',
-  'audio/webm',
-  'audio/ogg;codecs=opus',
-  'audio/ogg',
-];
-const QUICK_STICKERS = ['💖', '🔥', '😂', '🥳', '🙌', '😎', '✨', '🎉', '💯', '🫶', '🥹', '🤩'];
 
 function insertPlainTextAtCaret(el: HTMLElement, text: string) {
   el.focus();
@@ -84,16 +74,22 @@ function moveCaretToEnd(el: HTMLElement) {
   sel.addRange(range);
 }
 
-export default function Composer({ placeholder, replyTo, onCancelReply, onSend, onTyping, onError }: Props) {
+export default function Composer({
+  conversationId,
+  placeholder,
+  replyTo,
+  onCancelReply,
+  onSend,
+  onTyping,
+  onError,
+}: Props) {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<PendingImage | null>(null);
   const [voice, setVoice] = useState<PendingVoice | null>(null);
   const [attachment, setAttachment] = useState<PendingImage | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [stickersOpen, setStickersOpen] = useState(false);
-  const [stickerTab, setStickerTab] = useState<'emoji' | 'stickers'>('emoji');
-  const [recording, setRecording] = useState(false);
-  const [recordingElapsed, setRecordingElapsed] = useState(0);
+  const [stickerTab, setStickerTab] = useState<'emoji' | 'stickers' | 'gifs'>('emoji');
   const [viewOnce, setViewOnce] = useState(false);
 
   const textRef = useRef<HTMLDivElement | null>(null);
@@ -108,13 +104,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
   draftRef.current = draft;
   const replyToRef = useRef(replyTo);
   replyToRef.current = replyTo;
-
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const recordingStartedAt = useRef(0);
-  const recordingTimerRef = useRef<number | undefined>(undefined);
-  const recordingDiscardRef = useRef(false);
-  const recordingSendRef = useRef(false);
-  const startingRecordingRef = useRef(false);
+  const draftConvRef = useRef<string | undefined>(undefined);
   const lastAttachSigRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 });
 
   // On phones Enter should add a new line (the Send button sends); on computers Enter sends.
@@ -139,17 +129,6 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
       if (pendingUrlRef.current) URL.revokeObjectURL(pendingUrlRef.current);
       if (voiceUrlRef.current) URL.revokeObjectURL(voiceUrlRef.current);
       if (attachmentUrlRef.current) URL.revokeObjectURL(attachmentUrlRef.current);
-      window.clearInterval(recordingTimerRef.current);
-      recordingDiscardRef.current = true;
-      const rec = recorderRef.current;
-      if (rec && rec.state !== 'inactive') {
-        try {
-          rec.stop();
-        } catch {
-          // Ignore stop errors during unmount
-        }
-      }
-      rec?.stream.getTracks().forEach((track) => track.stop());
     },
     []
   );
@@ -201,10 +180,31 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
     if (attachmentRef.current) attachmentRef.current.value = '';
   }, []);
 
+  const persistDraft = useCallback((next: string) => {
+    if (draftConvRef.current) saveDraft(draftConvRef.current, next);
+  }, []);
+
   const clearDraft = useCallback(() => {
     setDraft('');
+    persistDraft('');
     if (textRef.current) textRef.current.innerHTML = '';
-  }, []);
+  }, [persistDraft]);
+
+  // Restore persisted draft when switching chats and reset pending transient attachments
+  useEffect(() => {
+    const prev = draftConvRef.current;
+    draftConvRef.current = conversationId;
+    const saved = conversationId ? loadDraft(conversationId) : '';
+    setDraft(saved);
+    if (textRef.current) textRef.current.textContent = saved;
+    setStickersOpen(false);
+    setToolsOpen(false);
+    if (prev !== undefined && prev !== conversationId) {
+      clearPending();
+      clearVoice();
+      clearAttachment();
+    }
+  }, [conversationId, clearPending, clearVoice, clearAttachment]);
 
   const attachFile = useCallback(
     (file: File) => {
@@ -267,166 +267,64 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
     if (!el.textContent && !el.querySelector('img')) {
       if (el.innerHTML) el.innerHTML = '';
       setDraft('');
+      persistDraft('');
       return;
     }
     const text = el.innerText.replace(/\r\n?/g, '\n');
     setDraft(text);
+    persistDraft(text);
     if (text.trim()) onTyping();
-  }, [onTyping]);
+  }, [onTyping, persistDraft]);
 
-  const stopRecorder = useCallback((mode: 'preview' | 'discard' | 'send') => {
-    window.clearInterval(recordingTimerRef.current);
-    recordingDiscardRef.current = mode === 'discard';
-    recordingSendRef.current = mode === 'send';
-    const rec = recorderRef.current;
-    if (rec && rec.state === 'recording') {
-      try {
-        rec.stop();
-      } catch {
-        rec.stream.getTracks().forEach((track) => track.stop());
-        recorderRef.current = null;
-        setRecording(false);
-        setRecordingElapsed(0);
-      }
-    } else {
-      setRecording(false);
-      setRecordingElapsed(0);
-    }
+  const handleVoicePreview = useCallback(
+    (result: VoiceRecordingResult) => {
+      clearPending();
+      clearAttachment();
+      setVoice((prev) => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return { file: result.file, url: URL.createObjectURL(result.file), durationMs: result.durationMs };
+      });
+    },
+    [clearAttachment, clearPending]
+  );
+
+  const handleVoiceSendDirect = useCallback(
+    (result: VoiceRecordingResult) => {
+      onSend({
+        text: draftRef.current.trim().slice(0, MAX_TEXT_LENGTH),
+        file: null,
+        voice: { file: result.file, durationMs: result.durationMs },
+        attachment: null,
+        viewOnce: false,
+        replyTo: replyToRef.current,
+      });
+      clearDraft();
+      clearPending();
+      clearVoice();
+      clearAttachment();
+      onCancelReply();
+      textRef.current?.focus();
+    },
+    [clearAttachment, clearDraft, clearPending, clearVoice, onCancelReply, onSend]
+  );
+
+  const handleVoiceBeforeStart = useCallback(() => {
+    setStickersOpen(false);
+    setToolsOpen(false);
   }, []);
 
-  const startRecording = async () => {
-    if (recording || startingRecordingRef.current) return;
-    if (!window.isSecureContext) {
-      onError('Voice recording requires a secure (HTTPS) connection.');
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      onError('Voice messages are not supported by this browser.');
-      return;
-    }
-
-    startingRecordingRef.current = true;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferred = AUDIO_MIME_CANDIDATES.find((type) => MediaRecorder.isTypeSupported(type));
-
-      let recorder: MediaRecorder;
-      let chosenMime = preferred ?? '';
-      try {
-        recorder = new MediaRecorder(stream, preferred ? { mimeType: preferred } : undefined);
-      } catch {
-        chosenMime = '';
-        recorder = new MediaRecorder(stream);
-      }
-
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.push(event.data);
-      };
-      recorder.onerror = () => {
-        window.clearInterval(recordingTimerRef.current);
-        stream.getTracks().forEach((track) => track.stop());
-        recorderRef.current = null;
-        recordingDiscardRef.current = false;
-        recordingSendRef.current = false;
-        setRecording(false);
-        setRecordingElapsed(0);
-        onError('Could not record voice message. Please try again.');
-      };
-      recorder.onstop = () => {
-        window.clearInterval(recordingTimerRef.current);
-        stream.getTracks().forEach((track) => track.stop());
-        recorderRef.current = null;
-        setRecording(false);
-        setRecordingElapsed(0);
-
-        const shouldDiscard = recordingDiscardRef.current;
-        const shouldSend = recordingSendRef.current;
-        recordingDiscardRef.current = false;
-        recordingSendRef.current = false;
-        if (shouldDiscard) return;
-
-        const chunkType = chunks.find((c): c is Blob => c instanceof Blob && Boolean(c.type))?.type;
-        const rawMime = recorder.mimeType || chunkType || chosenMime || 'audio/webm';
-        const mime = normalizeAudioMime(rawMime);
-        const ext = extensionForAudio(mime);
-        const blob = new Blob(chunks, { type: mime });
-        if (!blob.size) {
-          onError('Voice recording was empty. Please speak a little longer and try again.');
-          return;
-        }
-        if (blob.size > MAX_VOICE_BYTES) {
-          onError('Voice message is too large (max 10 MB).');
-          return;
-        }
-
-        const durationMs = Math.min(600_000, Math.max(1, Date.now() - recordingStartedAt.current));
-        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: mime });
-        clearPending();
-        clearAttachment();
-
-        if (shouldSend) {
-          const text = draftRef.current.trim().slice(0, MAX_TEXT_LENGTH);
-          onSend({
-            text,
-            file: null,
-            voice: { file, durationMs },
-            attachment: null,
-            viewOnce: false,
-            replyTo: replyToRef.current,
-          });
-          clearDraft();
-          onCancelReply();
-          return;
-        }
-
-        setVoice((prev) => {
-          if (prev) URL.revokeObjectURL(prev.url);
-          return { file, url: URL.createObjectURL(file), durationMs };
-        });
-      };
-
-      recordingDiscardRef.current = false;
-      recordingSendRef.current = false;
-      recorderRef.current = recorder;
-      recordingStartedAt.current = Date.now();
-      setRecordingElapsed(0);
-
-      try {
-        recorder.start();
-      } catch {
-        // Retry with browser default container if the chosen codec fails at start()
-        chosenMime = '';
-        const fallback = new MediaRecorder(stream);
-        fallback.ondataavailable = recorder.ondataavailable;
-        fallback.onerror = recorder.onerror;
-        fallback.onstop = recorder.onstop;
-        recorderRef.current = fallback;
-        fallback.start();
-      }
-
-      setRecording(true);
-      window.clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = window.setInterval(() => {
-        const elapsed = Date.now() - recordingStartedAt.current;
-        setRecordingElapsed(elapsed);
-        if (elapsed >= MAX_VOICE_DURATION_MS) {
-          stopRecorder('preview');
-        }
-      }, 200);
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-        onError('No microphone was found on this device.');
-      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
-        onError('Microphone is busy or unavailable. Close other apps using it and try again.');
-      } else {
-        onError('Microphone access was blocked. Allow it in your browser settings and try again.');
-      }
-    } finally {
-      startingRecordingRef.current = false;
-    }
-  };
+  const {
+    recording,
+    elapsedMs: recordingElapsed,
+    levels: recordingLevels,
+    start: startRecording,
+    stop: stopRecorder,
+  } = useVoiceRecorder({
+    onPreview: handleVoicePreview,
+    onSendDirect: handleVoiceSendDirect,
+    onError,
+    onBeforeStart: handleVoiceBeforeStart,
+  });
 
   // Paste or drop images/GIFs/stickers anywhere on the page
   useEffect(() => {
@@ -559,96 +457,39 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
     textRef.current?.focus();
   };
 
-  const pickQuickSticker = (sticker: string) => {
+  const pickQuickEmoji = (emoji: string) => {
     setStickersOpen(false);
     const el = textRef.current;
     if (!el) {
-      setDraft((prev) => `${prev}${sticker}`);
+      setDraft((prev) => {
+        const next = `${prev}${emoji}`;
+        persistDraft(next);
+        return next;
+      });
       return;
     }
-    el.appendChild(document.createTextNode(sticker));
+    el.appendChild(document.createTextNode(emoji));
     syncDraftFromDom();
     moveCaretToEnd(el);
   };
 
-  const pickBuiltinSticker = async (sticker: BuiltinSticker) => {
+  const handleDrawerFile = (file: File) => {
     setStickersOpen(false);
-    try {
-      const file = await renderStickerToFile(sticker);
-      await attach(file);
-    } catch {
-      onError('Could not attach that sticker.');
-    }
+    void attach(file);
   };
 
-  const renderStickerPopover = () => (
-    <div className="absolute bottom-12 left-0 z-30 w-64 rounded-2xl border border-line-strong bg-surface p-2.5 shadow-2xl animate-pop">
-      <div className="grid grid-cols-2 gap-1 rounded-xl bg-elevated p-1 mb-2 border border-line">
-        <button
-          type="button"
-          onClick={() => setStickerTab('emoji')}
-          className={`py-1 rounded-lg text-xs font-semibold transition ${
-            stickerTab === 'emoji' ? 'bg-surface text-ink shadow-sm border border-line' : 'text-muted hover:text-ink'
-          }`}
-        >
-          Emoji
-        </button>
-        <button
-          type="button"
-          onClick={() => setStickerTab('stickers')}
-          className={`py-1 rounded-lg text-xs font-semibold transition ${
-            stickerTab === 'stickers' ? 'bg-surface text-ink shadow-sm border border-line' : 'text-muted hover:text-ink'
-          }`}
-        >
-          Stickers
-        </button>
-      </div>
-
-      {stickerTab === 'emoji' ? (
-        <div className="grid grid-cols-4 gap-1">
-          {QUICK_STICKERS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => pickQuickSticker(s)}
-              className="rounded-lg p-2 text-2xl hover:bg-elevated transition"
-            >
-              {s}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div className="grid grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-0.5">
-          {BUILTIN_STICKERS.map((st) => (
-            <button
-              key={st.id}
-              type="button"
-              onClick={() => void pickBuiltinSticker(st)}
-              style={{ backgroundImage: `linear-gradient(135deg, ${st.bg[0]}, ${st.bg[1]})` }}
-              className="flex flex-col items-center justify-center rounded-xl p-2 text-white shadow-sm hover:opacity-90 active:scale-95 transition"
-              aria-label={`Sticker ${st.label}`}
-            >
-              <span className="text-2xl leading-none">{st.emoji}</span>
-              <span className="mt-1 rounded-full bg-slate-950/65 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide">
-                {st.text}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <button
-        type="button"
-        onClick={() => {
-          setStickersOpen(false);
-          fileRef.current?.click();
-        }}
-        className="mt-2 w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-elevated hover:bg-elevated-hover border border-line py-2 text-xs font-semibold text-ink transition"
-      >
-        <ImagePlus className="w-3.5 h-3.5 text-accent-fg" />
-        Pick GIF or sticker from device
-      </button>
-    </div>
+  const renderStickerDrawer = () => (
+    <StickerDrawer
+      tab={stickerTab}
+      onTabChange={setStickerTab}
+      onSelectEmoji={pickQuickEmoji}
+      onSelectFile={handleDrawerFile}
+      onPickDeviceFile={() => {
+        setStickersOpen(false);
+        fileRef.current?.click();
+      }}
+      onError={onError}
+    />
   );
 
   const canSend = draft.trim().length > 0 || Boolean(pending) || Boolean(voice) || Boolean(attachment);
@@ -789,7 +630,16 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
           </button>
           <div className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600 dark:bg-rose-500 animate-pulse" />
-            <span className="text-sm font-semibold text-rose-900 dark:text-rose-100 truncate">Recording</span>
+            <span className="text-sm font-semibold text-rose-900 dark:text-rose-100 shrink-0">Recording</span>
+            <div className="hidden xs:flex sm:flex flex-1 items-center gap-0.5 h-5 min-w-0 max-w-[9rem]" aria-hidden="true">
+              {recordingLevels.map((lv, idx) => (
+                <span
+                  key={idx}
+                  style={{ height: `${Math.round(25 + lv * 75)}%` }}
+                  className="flex-1 rounded-full bg-rose-500/80 dark:bg-rose-400/80 transition-[height] duration-75"
+                />
+              ))}
+            </div>
             <span className="ml-auto text-sm font-mono font-semibold tabular-nums text-rose-800 dark:text-rose-200">
               {formatDuration(recordingElapsed)}
             </span>
@@ -836,7 +686,7 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
               <Paperclip className="h-5 w-5" />
             </button>
             {toolsOpen && (
-              <div className="absolute bottom-12 left-0 z-30 grid w-48 grid-cols-2 gap-1 rounded-xl border border-line-strong bg-surface p-1.5 shadow-xl">
+              <div className="absolute bottom-12 left-0 z-30 grid w-52 grid-cols-2 gap-1 rounded-xl border border-line-strong bg-surface p-1.5 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -872,15 +722,26 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
                   type="button"
                   onClick={() => {
                     setToolsOpen(false);
-                    void startRecording();
+                    setStickerTab('gifs');
+                    setStickersOpen(true);
                   }}
                   className="rounded-lg px-2 py-2 text-xs font-medium text-ink hover:bg-elevated"
                 >
-                  Voice
+                  GIFs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    void startRecording();
+                  }}
+                  className="col-span-2 rounded-lg px-2 py-2 text-xs font-medium text-ink hover:bg-elevated"
+                >
+                  Voice message
                 </button>
               </div>
             )}
-            {stickersOpen && renderStickerPopover()}
+            {stickersOpen && renderStickerDrawer()}
           </div>
 
           <button
@@ -906,12 +767,12 @@ export default function Composer({ placeholder, replyTo, onCancelReply, onSend, 
               type="button"
               onClick={() => setStickersOpen((v) => !v)}
               aria-label="Send emoji"
-              title="Emoji & stickers"
+              title="Emoji, stickers & GIFs"
               className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-elevated hover:bg-elevated-hover border border-line-strong text-secondary hover:text-ink transition active:scale-95"
             >
               <Sticker className="w-5 h-5" />
             </button>
-            {stickersOpen && renderStickerPopover()}
+            {stickersOpen && renderStickerDrawer()}
           </div>
           <button
             type="button"

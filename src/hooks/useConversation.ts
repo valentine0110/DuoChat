@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabase';
+import { loadOutbox, saveOutbox, type PersistedOutboxItem } from '../lib/drafts';
+import { previewOf, timestampOf } from '../lib/format';
 import { extensionFor, extensionForAudio, normalizeAudioMime } from '../lib/image';
-import { timestampOf } from '../lib/format';
+import { getSignedUrl, invalidateSignedUrl } from '../lib/storage';
+import { supabase } from '../lib/supabase';
 import type { Conversation, Message, Profile, ReactionMap } from '../types/chat';
 
 const PAGE_SIZE = 40;
@@ -71,17 +73,24 @@ async function removeVoice(paths: (string | null | undefined)[]) {
 }
 
 async function signedUrl(bucket: string, path: string | null | undefined): Promise<string | null> {
-  if (!supabase || !path) return null;
-  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 60 * 60);
-  return error ? null : data.signedUrl;
+  return getSignedUrl(bucket, path, 3600);
 }
 
 async function hydrateMedia(msg: Message): Promise<Message> {
-  const [imageUrl, audioUrl, fileUrl] = await Promise.all([signedUrl(IMAGE_BUCKET, msg.image_path), signedUrl(VOICE_BUCKET, msg.audio_path), signedUrl(FILE_BUCKET, msg.file_path)]);
-  return { ...msg, image_url: imageUrl ?? msg.image_url, audio_url: audioUrl ?? msg.audio_url, file_url: fileUrl ?? msg.file_url };
+  const [imageUrl, audioUrl, fileUrl] = await Promise.all([
+    signedUrl(IMAGE_BUCKET, msg.image_path),
+    signedUrl(VOICE_BUCKET, msg.audio_path),
+    signedUrl(FILE_BUCKET, msg.file_path),
+  ]);
+  return {
+    ...msg,
+    image_url: imageUrl ?? msg.image_url,
+    audio_url: audioUrl ?? msg.audio_url,
+    file_url: fileUrl ?? msg.file_url,
+  };
 }
 
-export function useConversation(conversation: Conversation, me: Profile) {
+export function useConversation(conversation: Conversation, me: Profile, clearedBeforeAt?: string | null) {
   const sb = supabase;
   const convId = conversation.id;
   const partnerId = conversation.user1_id === me.id ? conversation.user2_id : conversation.user1_id;
@@ -109,6 +118,27 @@ export function useConversation(conversation: Conversation, me: Profile) {
   const previews = useRef(new Map<string, string>());
   const voicePreviews = useRef(new Map<string, string>());
   const filePreviews = useRef(new Map<string, string>());
+  const hiddenSinceRef = useRef<number | null>(null);
+
+  const syncPersistedOutbox = useCallback(() => {
+    const items: PersistedOutboxItem[] = [];
+    for (const [localId, entry] of outbox.current.entries()) {
+      if (!entry.file && !entry.voice && !entry.attachment && entry.text) {
+        const msg = messagesRef.current.find((m) => m.id === localId);
+        if (msg?.status === 'failed') {
+          items.push({
+            localId,
+            text: entry.text,
+            replyToId: entry.replyTo?.id ?? null,
+            replyToText: entry.replyTo?.text ?? null,
+            replyToSender: entry.replyTo?.sender_name ?? null,
+            createdAt: msg.created_at,
+          });
+        }
+      }
+    }
+    saveOutbox(convId, items);
+  }, [convId]);
 
   useEffect(() => {
     setPinnedMessageId(conversation.pinned_message_id ?? null);
@@ -143,7 +173,38 @@ export function useConversation(conversation: Conversation, me: Profile) {
     let active = true;
     let firstFetch = true;
 
-    setMessages([]);
+    const savedFailed = loadOutbox(convId);
+    const restoredMsgs: Message[] = savedFailed.map((item) => {
+      outbox.current.set(item.localId, {
+        text: item.text,
+        file: null,
+        voice: null,
+        attachment: null,
+        viewOnce: false,
+        replyTo: item.replyToId
+          ? ({ id: item.replyToId, text: item.replyToText ?? '', sender_name: item.replyToSender ?? '' } as Message)
+          : null,
+      });
+      return {
+        id: item.localId,
+        conversation_id: convId,
+        sender_id: me.id,
+        sender_name: me.username,
+        text: item.text,
+        image_url: null,
+        image_path: null,
+        reactions: {},
+        is_edited: false,
+        edited_at: null,
+        created_at: item.createdAt,
+        reply_to_id: item.replyToId,
+        reply_to_text: item.replyToText,
+        reply_to_sender: item.replyToSender,
+        status: 'failed',
+      };
+    });
+
+    setMessages(restoredMsgs);
     setLoading(true);
     setHasMore(false);
     setError(null);
@@ -154,18 +215,18 @@ export function useConversation(conversation: Conversation, me: Profile) {
     loadingOlderRef.current = false;
 
     const fetchLatest = async (initial: boolean) => {
+      let msgQuery = sb
+        .from('messages')
+        .select('*')
+        .eq('conversation_id', convId)
+        .order('created_at', { ascending: false })
+        .limit(PAGE_SIZE);
+      if (clearedBeforeAt) {
+        msgQuery = msgQuery.gt('created_at', clearedBeforeAt);
+      }
       const [msgRes, convoRes] = await Promise.all([
-        sb
-          .from('messages')
-          .select('*')
-          .eq('conversation_id', convId)
-          .order('created_at', { ascending: false })
-          .limit(PAGE_SIZE),
-        sb
-          .from('conversations')
-          .select('pinned_message_id')
-          .eq('id', convId)
-          .maybeSingle(),
+        msgQuery,
+        sb.from('conversations').select('pinned_message_id').eq('id', convId).maybeSingle(),
       ]);
       if (!active) return;
       if (msgRes.error) {
@@ -194,6 +255,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
         (payload) => {
           const inserted = payload.new as Message;
+          if (clearedBeforeAt && inserted.created_at <= clearedBeforeAt) return;
           if (inserted.sender_id !== me.id) setPartnerTyping(false);
           void hydrateMedia(inserted).then((message) => setMessages((prev) => upsertMessage(prev, message)));
         }
@@ -203,6 +265,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
         { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
         (payload) => {
           const updated = payload.new as Message;
+          if (clearedBeforeAt && updated.created_at <= clearedBeforeAt) return;
           void hydrateMedia(updated).then((message) =>
             setMessages((prev) =>
               prev.map((m) => {
@@ -250,7 +313,6 @@ export function useConversation(conversation: Conversation, me: Profile) {
           subscribedRef.current = true;
           setLive(true);
           if (document.visibilityState === 'visible') void channel.track({ at: Date.now() });
-          // Fetch once live so nothing sent in between is missed. On a reconnect this fills any gap.
           void fetchLatest(firstFetch);
           firstFetch = false;
         } else {
@@ -258,21 +320,39 @@ export function useConversation(conversation: Conversation, me: Profile) {
           setLive(false);
           if (firstFetch) {
             firstFetch = false;
-            void fetchLatest(true); // still show history even if live updates are down
+            void fetchLatest(true);
           }
         }
       });
 
-    // Coming back to the tab or the network: catch up, and only count as "online" while visible.
+    // Coming back to the tab or the network: refresh media if idle > 45m, catch up, and retry queued offline texts.
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         if (subscribedRef.current) void channel.track({ at: Date.now() });
+        const hiddenFor = hiddenSinceRef.current ? Date.now() - hiddenSinceRef.current : 0;
+        hiddenSinceRef.current = null;
+        if (hiddenFor > 45 * 60_000) {
+          void Promise.all(messagesRef.current.filter((m) => !m.status).map(hydrateMedia)).then((refreshed) => {
+            if (active) setMessages(refreshed);
+          });
+        }
         void fetchLatest(false);
-      } else if (subscribedRef.current) {
-        void channel.untrack();
+      } else {
+        hiddenSinceRef.current = Date.now();
+        if (subscribedRef.current) void channel.untrack();
       }
     };
-    const onOnline = () => void fetchLatest(false);
+    const onOnline = () => {
+      void fetchLatest(false);
+      for (const m of messagesRef.current) {
+        if (m.status === 'failed' && outbox.current.has(m.id)) {
+          const entry = outbox.current.get(m.id);
+          if (entry && !entry.file && !entry.voice && !entry.attachment) {
+            void sendRef.current(entry, m.id);
+          }
+        }
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('online', onOnline);
 
@@ -285,7 +365,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
       channelRef.current = null;
       void sb.removeChannel(channel);
     };
-  }, [sb, convId, me.id, partnerId]);
+  }, [sb, convId, me.id, me.username, partnerId, clearedBeforeAt]);
 
   // Free any preview URLs still held for unsent photos, voice notes, or attachments
   useEffect(() => {
@@ -331,13 +411,15 @@ export function useConversation(conversation: Conversation, me: Profile) {
     if (!first) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
-    const { data, error: olderErr } = await sb
+    let q = sb
       .from('messages')
       .select('*')
       .eq('conversation_id', convId)
       .lt('created_at', first.created_at)
       .order('created_at', { ascending: false })
       .limit(PAGE_SIZE);
+    if (clearedBeforeAt) q = q.gt('created_at', clearedBeforeAt);
+    const { data, error: olderErr } = await q;
     if (olderErr) {
       setError(olderErr.message);
     } else {
@@ -350,7 +432,7 @@ export function useConversation(conversation: Conversation, me: Profile) {
     }
     loadingOlderRef.current = false;
     setLoadingOlder(false);
-  }, [sb, convId, hasMore]);
+  }, [sb, convId, hasMore, clearedBeforeAt]);
 
   const sendTyping = useCallback(() => {
     const channel = channelRef.current;
@@ -500,16 +582,31 @@ export function useConversation(conversation: Conversation, me: Profile) {
         if (data) {
           const hydrated = await hydrateMedia(data as Message);
           setMessages((prev) => upsertMessage(prev, hydrated));
+          void sb.functions
+            .invoke('send-push', {
+              body: { conversationId: convId, preview: previewOf(hydrated) },
+            })
+            .catch(() => {});
+        } else {
+          setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status: undefined } : m)));
         }
-        else setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status: undefined } : m)));
         finish(id);
+        syncPersistedOutbox();
       } catch (e) {
-        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status: 'failed' } : m)));
+        setMessages((prev) => {
+          const next = prev.map((m) => (m.id === id ? { ...m, status: 'failed' as const } : m));
+          messagesRef.current = next;
+          return next;
+        });
+        syncPersistedOutbox();
         setError(e instanceof Error ? e.message : 'Message failed to send');
       }
     },
-    [sb, convId, me.id, me.username]
+    [sb, convId, me.id, me.username, syncPersistedOutbox]
   );
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
 
   const retry = useCallback(
     (id: string) => {
@@ -522,14 +619,95 @@ export function useConversation(conversation: Conversation, me: Profile) {
   const discardFailed = useCallback(
     (id: string) => {
       const entry = outbox.current.get(id);
-      setMessages((prev) => prev.filter((m) => m.id !== id));
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.id !== id);
+        messagesRef.current = next;
+        return next;
+      });
       if (entry?.uploaded) void removeImages([entry.uploaded.path]);
       if (entry?.uploadedVoice) void removeVoice([entry.uploadedVoice.path]);
       if (entry?.uploadedAttachment) void sb?.storage.from(FILE_BUCKET).remove([entry.uploadedAttachment.path]);
       finish(id);
+      syncPersistedOutbox();
     },
-    [sb]
+    [sb, syncPersistedOutbox]
   );
+
+  const refreshMediaUrl = useCallback(async (msgId: string) => {
+    const target = messagesRef.current.find((m) => m.id === msgId);
+    if (!target || target.status) return;
+    invalidateSignedUrl(IMAGE_BUCKET, target.image_path);
+    invalidateSignedUrl(VOICE_BUCKET, target.audio_path);
+    invalidateSignedUrl(FILE_BUCKET, target.file_path);
+    const refreshed = await hydrateMedia(target);
+    setMessages((prev) => prev.map((m) => (m.id === msgId ? refreshed : m)));
+  }, []);
+
+  const searchHistory = useCallback(
+    async (query: string): Promise<Message[]> => {
+      const q = query.trim();
+      if (!q) return [];
+      if (sb) {
+        const { data, error: rpcErr } = await sb.rpc('search_conversation_messages', {
+          target_conversation_id: convId,
+          query: q,
+          max_results: 40,
+        });
+        if (!rpcErr && data) {
+          return await Promise.all((data as Message[]).map(hydrateMedia));
+        }
+      }
+      const lower = q.toLowerCase();
+      return messagesRef.current
+        .filter(
+          (m) =>
+            m.text.toLowerCase().includes(lower) ||
+            (m.file_name?.toLowerCase().includes(lower) ?? false) ||
+            m.sender_name.toLowerCase().includes(lower)
+        )
+        .slice()
+        .reverse();
+    },
+    [sb, convId]
+  );
+
+  const loadMediaHistory = useCallback(
+    async (kind: 'media' | 'files'): Promise<Message[]> => {
+      if (sb) {
+        const { data, error: rpcErr } = await sb.rpc('list_conversation_media', {
+          target_conversation_id: convId,
+          media_kind: kind,
+          max_results: 60,
+        });
+        if (!rpcErr && data) {
+          return await Promise.all((data as Message[]).map(hydrateMedia));
+        }
+      }
+      return messagesRef.current
+        .filter((m) =>
+          kind === 'media'
+            ? !m.is_view_once && (Boolean(m.image_url) || (Boolean(m.file_url) && m.file_type === 'image/gif'))
+            : (Boolean(m.file_url) && m.file_type !== 'image/gif') || Boolean(m.audio_url)
+        )
+        .slice()
+        .reverse();
+    },
+    [sb, convId]
+  );
+
+  const exportAllMessages = useCallback(async (): Promise<Message[]> => {
+    if (!sb) return messagesRef.current;
+    let q = sb
+      .from('messages')
+      .select('*')
+      .eq('conversation_id', convId)
+      .order('created_at', { ascending: true })
+      .limit(2000);
+    if (clearedBeforeAt) q = q.gt('created_at', clearedBeforeAt);
+    const { data, error: exportErr } = await q;
+    if (exportErr || !data) return messagesRef.current;
+    return data as Message[];
+  }, [sb, convId, clearedBeforeAt]);
 
   const toggleReaction = useCallback(
     async (msgId: string, emoji: string) => {
@@ -592,18 +770,22 @@ export function useConversation(conversation: Conversation, me: Profile) {
         }
       }
       localOnly.forEach((id) => finish(id));
-      setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
+      setMessages((prev) => {
+        const next = prev.filter((m) => !ids.includes(m.id));
+        messagesRef.current = next;
+        return next;
+      });
+      syncPersistedOutbox();
       await removeImages(targets.map((m) => m.image_path));
       await removeVoice(targets.map((m) => m.audio_path));
       await sb.storage.from(FILE_BUCKET).remove(targets.map((m) => m.file_path).filter((p): p is string => Boolean(p)));
       return true;
     },
-    [sb]
+    [sb, syncPersistedOutbox]
   );
 
   const clearAll = useCallback(async (): Promise<boolean> => {
     if (!sb) return false;
-    // Look photos up on the server: older pages that aren't loaded still need cleaning up
     const { data: withImages } = await sb
       .from('messages')
       .select('image_path,audio_path,file_path')
@@ -714,6 +896,10 @@ export function useConversation(conversation: Conversation, me: Profile) {
     send,
     retry,
     discardFailed,
+    refreshMediaUrl,
+    searchHistory,
+    loadMediaHistory,
+    exportAllMessages,
     toggleReaction,
     saveEdit,
     deleteMessages,

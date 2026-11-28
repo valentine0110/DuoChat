@@ -17,6 +17,8 @@ export interface Profile {
   bio?: string | null;
   status_text?: string | null;
   banner_color?: string | null;
+  last_seen_at?: string | null;
+  show_online_status?: boolean;
 }
 
 export interface Conversation {
@@ -27,6 +29,16 @@ export interface Conversation {
   pinned_message_id?: string | null;
   created_at: string;
   partner?: Profile;
+}
+
+export interface ConversationPref {
+  conversation_id: string;
+  user_id: string;
+  pinned_at: string | null;
+  archived: boolean;
+  muted: boolean;
+  cleared_before_at: string | null;
+  updated_at?: string;
 }
 
 export interface Message {
@@ -70,6 +82,19 @@ export interface PendingChat {
 export interface ChatSummary extends Conversation {
   last: Message | null;
   unread: number;
+  pinnedAt?: string | null;
+  archived?: boolean;
+  muted?: boolean;
+  clearedBeforeAt?: string | null;
+}
+
+export interface GifItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  gifUrl: string;
+  width: number;
+  height: number;
 }
 
 export interface Settings {
@@ -77,4 +102,5 @@ export interface Settings {
   notifications: boolean;
   accent: AccentName;
   theme: ThemeMode;
+  showOnlineStatus: boolean;
 }

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import {
   AlertCircle,
   Check,
@@ -60,10 +61,18 @@ interface Props {
   onImageLoad: () => void;
   onRetry: (id: string) => void;
   onDiscard: (id: string) => void;
+  onRefreshMedia?: (id: string) => void;
 }
 
 export default function MessageBubble(p: Props) {
   const { msg, isOwn } = p;
+  const retriedUrlsRef = useRef<Set<string>>(new Set());
+  const triggerMediaRefresh = (url: string | null | undefined) => {
+    if (!url || !p.onRefreshMedia || msg.status) return;
+    if (retriedUrlsRef.current.has(url)) return;
+    retriedUrlsRef.current.add(url);
+    p.onRefreshMedia(msg.id);
+  };
   const emojiOnly =
     !msg.image_url &&
     !msg.image_path &&
@@ -224,6 +233,7 @@ export default function MessageBubble(p: Props) {
                       durationMs={msg.audio_duration_ms}
                       variant={isOwn ? 'own' : 'partner'}
                       disabled={p.selectionMode}
+                      onMediaError={() => triggerMediaRefresh(msg.audio_url)}
                     />
                   ) : (
                     <div className="flex items-center gap-2 py-1 text-xs opacity-85">
@@ -242,6 +252,7 @@ export default function MessageBubble(p: Props) {
                     alt={msg.text || 'Shared image'}
                     loading="lazy"
                     onLoad={p.onImageLoad}
+                    onError={() => triggerMediaRefresh(msg.image_url)}
                     onClick={(e) => {
                       if (p.selectionMode) return;
                       e.stopPropagation();
@@ -266,6 +277,7 @@ export default function MessageBubble(p: Props) {
                 alt={msg.text || msg.file_name || 'GIF'}
                 loading="lazy"
                 onLoad={p.onImageLoad}
+                onError={() => triggerMediaRefresh(msg.file_url)}
                 onClick={(e) => {
                   if (p.selectionMode) return;
                   e.stopPropagation();

@@ -1,20 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, MessageSquare } from 'lucide-react';
-import ChatScreen from './components/ChatScreen';
 import HomeScreen from './components/HomeScreen';
 import LoginScreen from './components/LoginScreen';
-import ProfileSheet from './components/ProfileSheet';
-import SettingsSheet from './components/SettingsSheet';
 import Toast from './components/Toast';
 import { useChatList } from './hooks/useChatList';
+import { usePresence } from './hooks/usePresence';
 import { useSettings } from './hooks/useSettings';
 import { useToast } from './hooks/useToast';
 import { friendlyAuthError, legacyUsernameEmail, usernameEmail } from './lib/auth';
 import { previewOf } from './lib/format';
-import { playPing, setAppBadge, showNotification } from './lib/notify';
+import { playPing, setAppBadge, showNotification, syncPushSubscription } from './lib/notify';
 import { USERNAME_HELP, isValidUsername, normalizeUsernameInput } from './lib/query';
+import { resolveProfileAvatar } from './lib/storage';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { Conversation, Message, Profile } from './types/chat';
+
+const ChatScreen = lazy(() => import('./components/ChatScreen'));
+const ProfileSheet = lazy(() => import('./components/ProfileSheet'));
+const SettingsSheet = lazy(() => import('./components/SettingsSheet'));
 
 const LAST_CHAT_KEY = 'duochat_last_chat';
 
@@ -69,6 +72,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [active, setActive] = useState<Conversation | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [openSettingsPassword, setOpenSettingsPassword] = useState(false);
   const [showMyProfile, setShowMyProfile] = useState(false);
 
   const settingsRef = useRef(settings);
@@ -76,12 +80,24 @@ export default function App() {
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = active?.id ?? null;
   const autoOpenRef = useRef(true);
+  const deepLinkChatRef = useRef<string | null>(
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('chat') : null
+  );
 
-  // A message arrived for a chat we're not looking at: ping, notify, or toast
+  // Clean ?chat= deep-link query param cleanly after capturing it
+  useEffect(() => {
+    if (deepLinkChatRef.current && window.history.replaceState) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('chat');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
+
+  // A message arrived for a chat we're not looking at: ping, notify, or toast (unless muted)
   const handleIncoming = useCallback(
-    (msg: Message, fromName: string) => {
+    (msg: Message, fromName: string, muted = false) => {
       const viewingNow = activeIdRef.current === msg.conversation_id && !document.hidden;
-      if (viewingNow) return;
+      if (viewingNow || muted) return;
       if (settingsRef.current.sound) playPing();
       if (document.hidden) {
         if (settingsRef.current.notifications) {
@@ -95,6 +111,7 @@ export default function App() {
   );
 
   const chatList = useChatList(me, handleIncoming);
+  const onlineUsers = usePresence(me, settings.showOnlineStatus);
 
   // Supabase owns the session: load or automatically heal the profile row when signed in.
   useEffect(() => {
@@ -109,7 +126,9 @@ export default function App() {
       const { data, error } = await sb.from('profiles').select('*').eq('id', id).maybeSingle();
       if (!alive) return;
       if (data) {
-        setMe(data as Profile);
+        const hydrated = await resolveProfileAvatar(data as Profile);
+        if (!alive) return;
+        setMe(hydrated ?? (data as Profile));
         setAuthError(null);
         return;
       }
@@ -117,7 +136,9 @@ export default function App() {
       const { data: repaired, error: repairErr } = await sb.rpc('ensure_my_profile');
       if (!alive) return;
       if (repaired) {
-        setMe(repaired as Profile);
+        const hydrated = await resolveProfileAvatar(repaired as Profile);
+        if (!alive) return;
+        setMe(hydrated ?? (repaired as Profile));
         setAuthError(null);
       } else {
         setAuthError(
@@ -137,9 +158,27 @@ export default function App() {
     };
   }, []);
 
-  // Reopen the chat that was open last time, and clear active if the conversation was removed
+  // Re-sync push subscription on login if user already opted in
+  useEffect(() => {
+    if (me && settings.notifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void syncPushSubscription(me.id, true);
+    }
+  }, [me, settings.notifications]);
+
+  // Reopen the chat that was deep-linked or open last time, and clear active if removed
   useEffect(() => {
     if (!chatList.loaded) return;
+    const linked = deepLinkChatRef.current;
+    if (linked) {
+      deepLinkChatRef.current = null;
+      autoOpenRef.current = false;
+      const match = chatList.chats.find((c) => c.id === linked);
+      if (match) {
+        store.set(LAST_CHAT_KEY, match.id);
+        setActive(match);
+        return;
+      }
+    }
     if (autoOpenRef.current) {
       autoOpenRef.current = false;
       const lastId = store.get(LAST_CHAT_KEY);
@@ -157,6 +196,24 @@ export default function App() {
       }
     }
   }, [chatList.loaded, chatList.chats, active]);
+
+  // Handle notification click events forwarded from service worker
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; conversationId?: string } | null;
+      if (data?.type !== 'OPEN_CHAT' || !data.conversationId) return;
+      const match = chatList.chats.find((c) => c.id === data.conversationId);
+      if (match) {
+        store.set(LAST_CHAT_KEY, match.id);
+        setActive(match);
+      } else {
+        deepLinkChatRef.current = data.conversationId;
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, [chatList.chats]);
 
   // Unread count in the tab title and on the installed app icon
   const totalUnread = chatList.chats.reduce((n, c) => n + c.unread, 0);
@@ -231,6 +288,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    if (me) void syncPushSubscription(me.id, false);
     await supabase?.auth.signOut();
     store.remove(LAST_CHAT_KEY);
     autoOpenRef.current = true;
@@ -309,6 +367,8 @@ export default function App() {
     void chatList.reload();
   };
 
+  const activeChatSummary = active ? chatList.chats.find((c) => c.id === active.id) : undefined;
+
   if (!isSupabaseConfigured) {
     return (
       <div className="min-h-[100dvh] bg-backdrop text-ink flex items-center justify-center p-4">
@@ -337,6 +397,12 @@ export default function App() {
     );
   }
 
+  const chatFallback = (
+    <div className="flex h-full items-center justify-center chat-canvas text-muted">
+      <Loader2 className="w-6 h-6 animate-spin" aria-label="Loading conversation" />
+    </div>
+  );
+
   let screen: React.ReactNode;
   if (!me) {
     screen = (
@@ -357,28 +423,36 @@ export default function App() {
             pending={chatList.pending}
             loaded={chatList.loaded}
             activeChatId={active?.id ?? null}
+            onlineUsers={onlineUsers}
             embedded
             onOpen={openChat}
             onStartWith={(profile) => void startConversationWith(profile)}
             onInvite={chatList.invite}
             onCancelInvite={chatList.cancelInvite}
             onRemoveChat={handleRemoveChat}
+            onSetChatPref={chatList.setChatPref}
             onOpenMyProfile={() => setShowMyProfile(true)}
             onOpenSettings={() => setShowSettings(true)}
             showToast={showToast}
           />
           {active ? (
-            <ChatScreen
-              key={active.id}
-              me={me}
-              conversation={active}
-              chats={chatList.chats}
-              embedded
-              onBack={closeChat}
-              onRemoveChat={handleRemoveChat}
-              onOpenSettings={() => setShowSettings(true)}
-              showToast={showToast}
-            />
+            <Suspense fallback={chatFallback}>
+              <ChatScreen
+                key={active.id}
+                me={me}
+                conversation={active}
+                chats={chatList.chats}
+                onlineUsers={onlineUsers}
+                clearedBeforeAt={activeChatSummary?.clearedBeforeAt ?? null}
+                muted={activeChatSummary?.muted ?? false}
+                embedded
+                onBack={closeChat}
+                onRemoveChat={handleRemoveChat}
+                onSetChatPref={chatList.setChatPref}
+                onOpenSettings={() => setShowSettings(true)}
+                showToast={showToast}
+              />
+            </Suspense>
           ) : (
             <div className="flex flex-col items-center justify-center chat-canvas p-8 text-center">
               <div className="w-16 h-16 rounded-3xl bg-accent-soft text-accent-fg flex items-center justify-center mb-4">
@@ -395,16 +469,22 @@ export default function App() {
     );
   } else if (active) {
     screen = (
-      <ChatScreen
-        key={active.id}
-        me={me}
-        conversation={active}
-        chats={chatList.chats}
-        onBack={closeChat}
-        onRemoveChat={handleRemoveChat}
-        onOpenSettings={() => setShowSettings(true)}
-        showToast={showToast}
-      />
+      <Suspense fallback={<div className="h-[100dvh] bg-backdrop flex items-center justify-center text-muted"><Loader2 className="w-6 h-6 animate-spin" /></div>}>
+        <ChatScreen
+          key={active.id}
+          me={me}
+          conversation={active}
+          chats={chatList.chats}
+          onlineUsers={onlineUsers}
+          clearedBeforeAt={activeChatSummary?.clearedBeforeAt ?? null}
+          muted={activeChatSummary?.muted ?? false}
+          onBack={closeChat}
+          onRemoveChat={handleRemoveChat}
+          onSetChatPref={chatList.setChatPref}
+          onOpenSettings={() => setShowSettings(true)}
+          showToast={showToast}
+        />
+      </Suspense>
     );
   } else {
     screen = (
@@ -413,11 +493,13 @@ export default function App() {
         chats={chatList.chats}
         pending={chatList.pending}
         loaded={chatList.loaded}
+        onlineUsers={onlineUsers}
         onOpen={openChat}
         onStartWith={(profile) => void startConversationWith(profile)}
         onInvite={chatList.invite}
         onCancelInvite={chatList.cancelInvite}
         onRemoveChat={handleRemoveChat}
+        onSetChatPref={chatList.setChatPref}
         onOpenMyProfile={() => setShowMyProfile(true)}
         onOpenSettings={() => setShowSettings(true)}
         showToast={showToast}
@@ -429,25 +511,37 @@ export default function App() {
     <>
       {screen}
       {me && showSettings && (
-        <SettingsSheet
-          me={me}
-          settings={settings}
-          onChange={updateSettings}
-          onOpenMyProfile={() => setShowMyProfile(true)}
-          onSignOut={() => void handleSignOut()}
-          onClose={() => setShowSettings(false)}
-          showToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <SettingsSheet
+            me={me}
+            settings={settings}
+            initialOpenPassword={openSettingsPassword}
+            onChange={updateSettings}
+            onOpenMyProfile={() => setShowMyProfile(true)}
+            onSignOut={() => void handleSignOut()}
+            onClose={() => {
+              setShowSettings(false);
+              setOpenSettingsPassword(false);
+            }}
+            showToast={showToast}
+          />
+        </Suspense>
       )}
       {me && showMyProfile && (
-        <ProfileSheet
-          profile={me}
-          isSelf
-          online
-          onProfileUpdated={setMe}
-          onClose={() => setShowMyProfile(false)}
-          showToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <ProfileSheet
+            profile={me}
+            isSelf
+            online
+            onProfileUpdated={setMe}
+            onChangePassword={() => {
+              setOpenSettingsPassword(true);
+              setShowSettings(true);
+            }}
+            onClose={() => setShowMyProfile(false)}
+            showToast={showToast}
+          />
+        </Suspense>
       )}
       <Toast message={toast} />
     </>

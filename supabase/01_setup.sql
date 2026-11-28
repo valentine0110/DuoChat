@@ -28,17 +28,21 @@ create table if not exists public.profiles (
   bio text not null default '',
   status_text text not null default '',
   banner_color text not null default 'indigo',
+  last_seen_at timestamptz,
+  show_online_status boolean not null default true,
   created_at timestamptz not null default now()
 );
 
 alter table public.profiles
-  add column if not exists is_admin     boolean not null default false,
-  add column if not exists avatar_url   text,
-  add column if not exists avatar_path  text,
-  add column if not exists display_name text,
-  add column if not exists bio          text not null default '',
-  add column if not exists status_text  text not null default '',
-  add column if not exists banner_color text not null default 'indigo';
+  add column if not exists is_admin           boolean not null default false,
+  add column if not exists avatar_url         text,
+  add column if not exists avatar_path        text,
+  add column if not exists display_name       text,
+  add column if not exists bio                text not null default '',
+  add column if not exists status_text        text not null default '',
+  add column if not exists banner_color       text not null default 'indigo',
+  add column if not exists last_seen_at       timestamptz,
+  add column if not exists show_online_status boolean not null default true;
 
 create table if not exists public.conversations (
   id uuid primary key default gen_random_uuid(),
@@ -130,6 +134,27 @@ create table if not exists public.blocks (
   check (blocker_id <> blocked_id)
 );
 
+create table if not exists public.conversation_prefs (
+  conversation_id uuid not null references public.conversations(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  pinned_at timestamptz,
+  archived boolean not null default false,
+  muted boolean not null default false,
+  cleared_before_at timestamptz,
+  updated_at timestamptz not null default now(),
+  primary key (conversation_id, user_id)
+);
+
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  endpoint text not null,
+  p256dh text not null,
+  auth text not null,
+  created_at timestamptz not null default now(),
+  unique (user_id, endpoint)
+);
+
 
 -- ============================================================================
 -- 2. INDEXES
@@ -145,11 +170,16 @@ create index if not exists idx_conversations_user2 on public.conversations (user
 create index if not exists idx_messages_conversation_created on public.messages (conversation_id, created_at asc);
 create index if not exists idx_messages_reply_to on public.messages (reply_to_id);
 create index if not exists idx_messages_unread on public.messages (conversation_id, sender_id) where read_at is null;
+create index if not exists idx_messages_conv_media on public.messages (conversation_id, created_at desc)
+  where image_path is not null or file_path is not null or audio_path is not null;
+create index if not exists idx_messages_search_fts on public.messages
+  using gin (to_tsvector('simple', coalesce(text, '')));
 
 create unique index if not exists uq_pending_chats_requester_recipient
   on public.pending_chats (requester_id, lower(recipient_username));
 create index if not exists idx_pending_chats_recipient_username
   on public.pending_chats (lower(recipient_username));
+
 
 
 -- ============================================================================
@@ -499,6 +529,78 @@ begin
 end;
 $$;
 
+-- Allows any signed-in user to change their own password directly after verifying current_password.
+create or replace function public.change_my_password(current_password text, new_password text)
+returns boolean language plpgsql security definer set search_path = public, auth, extensions
+as $$
+declare
+  me_id uuid := auth.uid();
+  stored_hash text;
+begin
+  if me_id is null then
+    raise exception 'Please sign in first.';
+  end if;
+  if length(coalesce(new_password, '')) < 6 then
+    raise exception 'New password must be at least 6 characters.';
+  end if;
+  if length(new_password) > 128 then
+    raise exception 'New password must be 128 characters or shorter.';
+  end if;
+
+  select encrypted_password into stored_hash
+  from auth.users
+  where id = me_id;
+
+  if stored_hash is null or stored_hash <> crypt(coalesce(current_password, ''), stored_hash) then
+    raise exception 'Current password is incorrect.';
+  end if;
+
+  update auth.users
+  set encrypted_password = crypt(new_password, gen_salt('bf', 10)),
+      email_confirmed_at = coalesce(email_confirmed_at, now()),
+      updated_at = now()
+  where id = me_id;
+
+  return true;
+end;
+$$;
+
+-- Admin fallback for password resets without needing an Edge Function deployed.
+create or replace function public.admin_reset_user_password(target_username text, new_password text)
+returns boolean language plpgsql security definer set search_path = public, auth, extensions
+as $$
+declare
+  me_id uuid := auth.uid();
+  caller_is_admin boolean := false;
+  clean_name text := regexp_replace(trim(coalesce(target_username, '')), '^@+', '');
+  target_id uuid;
+begin
+  if me_id is null then
+    raise exception 'Please sign in first.';
+  end if;
+  select is_admin into caller_is_admin from public.profiles where id = me_id;
+  if coalesce(caller_is_admin, false) = false then
+    raise exception 'Only admins can reset another account''s password.';
+  end if;
+  if clean_name = '' or length(coalesce(new_password, '')) < 6 then
+    raise exception 'Provide a username and a password of at least 6 characters.';
+  end if;
+
+  select id into target_id from public.profiles where lower(username) = lower(clean_name);
+  if target_id is null then
+    raise exception 'Account @% was not found.', clean_name;
+  end if;
+
+  update auth.users
+  set encrypted_password = crypt(new_password, gen_salt('bf', 10)),
+      email_confirmed_at = coalesce(email_confirmed_at, now()),
+      updated_at = now()
+  where id = target_id;
+
+  return true;
+end;
+$$;
+
 create or replace function public.open_conversation(target_user_id uuid)
 returns public.conversations language plpgsql security definer set search_path = public
 as $$
@@ -785,6 +887,135 @@ begin
 end;
 $$;
 
+create or replace function public.touch_last_seen(online_visible boolean default true)
+returns void language sql security definer set search_path = public
+as $$
+  update public.profiles
+  set last_seen_at = now(),
+      show_online_status = coalesce(online_visible, true)
+  where id = auth.uid()
+$$;
+
+create or replace function public.set_conversation_pref(
+  target_conversation_id uuid,
+  p_pinned boolean default null,
+  p_archived boolean default null,
+  p_muted boolean default null,
+  p_cleared_before_at timestamptz default null
+)
+returns public.conversation_prefs language plpgsql security definer set search_path = public
+as $$
+declare
+  me_id uuid := auth.uid();
+  pref public.conversation_prefs;
+begin
+  if me_id is null or not public.is_conversation_member(target_conversation_id) then
+    raise exception 'Conversation not found';
+  end if;
+
+  insert into public.conversation_prefs (
+    conversation_id, user_id, pinned_at, archived, muted, cleared_before_at, updated_at
+  )
+  values (
+    target_conversation_id,
+    me_id,
+    case when p_pinned is true then now() else null end,
+    coalesce(p_archived, false),
+    coalesce(p_muted, false),
+    p_cleared_before_at,
+    now()
+  )
+  on conflict (conversation_id, user_id) do update
+  set pinned_at = case
+        when p_pinned is true then coalesce(conversation_prefs.pinned_at, now())
+        when p_pinned is false then null
+        else conversation_prefs.pinned_at
+      end,
+      archived = coalesce(p_archived, conversation_prefs.archived),
+      muted = coalesce(p_muted, conversation_prefs.muted),
+      cleared_before_at = coalesce(p_cleared_before_at, conversation_prefs.cleared_before_at),
+      updated_at = now()
+  returning * into pref;
+
+  return pref;
+end;
+$$;
+
+create or replace function public.search_conversation_messages(
+  target_conversation_id uuid,
+  query text,
+  max_results integer default 40
+)
+returns setof public.messages language plpgsql stable security definer set search_path = public
+as $$
+declare
+  clean text := regexp_replace(trim(coalesce(query, '')), '([\\%_])', '\\\1', 'g');
+  cutoff timestamptz;
+  capped integer := least(greatest(coalesce(max_results, 40), 1), 100);
+begin
+  if not public.is_conversation_member(target_conversation_id) then
+    raise exception 'Conversation not found';
+  end if;
+  if char_length(clean) = 0 then
+    return;
+  end if;
+
+  select cp.cleared_before_at into cutoff
+  from public.conversation_prefs cp
+  where cp.conversation_id = target_conversation_id and cp.user_id = auth.uid();
+
+  return query
+  select m.*
+  from public.messages m
+  where m.conversation_id = target_conversation_id
+    and (cutoff is null or m.created_at > cutoff)
+    and (
+      m.text ilike '%' || clean || '%' escape '\'
+      or coalesce(m.file_name, '') ilike '%' || clean || '%' escape '\'
+      or m.sender_name ilike '%' || clean || '%' escape '\'
+    )
+  order by m.created_at desc
+  limit capped;
+end;
+$$;
+
+create or replace function public.list_conversation_media(
+  target_conversation_id uuid,
+  media_kind text default 'all',
+  max_results integer default 60
+)
+returns setof public.messages language plpgsql stable security definer set search_path = public
+as $$
+declare
+  cutoff timestamptz;
+  capped integer := least(greatest(coalesce(max_results, 60), 1), 120);
+begin
+  if not public.is_conversation_member(target_conversation_id) then
+    raise exception 'Conversation not found';
+  end if;
+
+  select cp.cleared_before_at into cutoff
+  from public.conversation_prefs cp
+  where cp.conversation_id = target_conversation_id and cp.user_id = auth.uid();
+
+  return query
+  select m.*
+  from public.messages m
+  where m.conversation_id = target_conversation_id
+    and (cutoff is null or m.created_at > cutoff)
+    and m.is_view_once = false
+    and (
+      case media_kind
+        when 'media' then m.image_path is not null or m.file_type = 'image/gif'
+        when 'files' then (m.file_path is not null and coalesce(m.file_type, '') <> 'image/gif') or m.audio_path is not null
+        else m.image_path is not null or m.file_path is not null or m.audio_path is not null
+      end
+    )
+  order by m.created_at desc
+  limit capped;
+end;
+$$;
+
 revoke all on function public.username_available(text)                 from public;
 grant execute on function public.username_available(text)             to anon, authenticated;
 
@@ -792,9 +1023,15 @@ revoke all on function public.ensure_my_profile()                     from publi
 revoke all on function public.update_my_profile(text, text, text, text) from public, anon;
 revoke all on function public.set_my_avatar(text, text)               from public, anon;
 revoke all on function public.change_my_username(text)                 from public, anon;
+revoke all on function public.change_my_password(text, text)           from public, anon;
+revoke all on function public.admin_reset_user_password(text, text)    from public, anon;
+revoke all on function public.touch_last_seen(boolean)                 from public, anon;
 revoke all on function public.open_conversation(uuid)                 from public, anon;
 revoke all on function public.delete_conversation(uuid)               from public, anon;
 revoke all on function public.pin_conversation_message(uuid, uuid)    from public, anon;
+revoke all on function public.set_conversation_pref(uuid, boolean, boolean, boolean, timestamptz) from public, anon;
+revoke all on function public.search_conversation_messages(uuid, text, integer) from public, anon;
+revoke all on function public.list_conversation_media(uuid, text, integer) from public, anon;
 revoke all on function public.block_user(uuid)                        from public, anon;
 revoke all on function public.unblock_user(uuid)                      from public, anon;
 revoke all on function public.my_blocked_profiles()                   from public, anon;
@@ -811,9 +1048,15 @@ grant execute on function public.ensure_my_profile()                  to authent
 grant execute on function public.update_my_profile(text, text, text, text) to authenticated;
 grant execute on function public.set_my_avatar(text, text)            to authenticated;
 grant execute on function public.change_my_username(text)             to authenticated;
+grant execute on function public.change_my_password(text, text)       to authenticated;
+grant execute on function public.admin_reset_user_password(text, text) to authenticated;
+grant execute on function public.touch_last_seen(boolean)             to authenticated;
 grant execute on function public.open_conversation(uuid)              to authenticated;
 grant execute on function public.delete_conversation(uuid)            to authenticated;
 grant execute on function public.pin_conversation_message(uuid, uuid) to authenticated;
+grant execute on function public.set_conversation_pref(uuid, boolean, boolean, boolean, timestamptz) to authenticated;
+grant execute on function public.search_conversation_messages(uuid, text, integer) to authenticated;
+grant execute on function public.list_conversation_media(uuid, text, integer) to authenticated;
 grant execute on function public.block_user(uuid)                     to authenticated;
 grant execute on function public.unblock_user(uuid)                   to authenticated;
 grant execute on function public.my_blocked_profiles()                to authenticated;
@@ -830,11 +1073,13 @@ grant execute on function public.clear_conversation_messages(uuid)    to authent
 -- 8. ROW LEVEL SECURITY
 -- ============================================================================
 
-alter table public.profiles      enable row level security;
-alter table public.conversations enable row level security;
-alter table public.messages      enable row level security;
-alter table public.pending_chats enable row level security;
-alter table public.blocks        enable row level security;
+alter table public.profiles           enable row level security;
+alter table public.conversations      enable row level security;
+alter table public.messages           enable row level security;
+alter table public.pending_chats      enable row level security;
+alter table public.blocks             enable row level security;
+alter table public.conversation_prefs enable row level security;
+alter table public.push_subscriptions enable row level security;
 
 drop policy if exists "Allow reading profiles for search"       on public.profiles;
 drop policy if exists "Allow creating profiles"                 on public.profiles;
@@ -899,6 +1144,16 @@ create policy "Users can cancel their pending chats"
 drop policy if exists "Users can view their own blocks" on public.blocks;
 create policy "Users can view their own blocks"
   on public.blocks for select to authenticated using (blocker_id = auth.uid());
+
+drop policy if exists "Users manage own conversation prefs" on public.conversation_prefs;
+create policy "Users manage own conversation prefs"
+  on public.conversation_prefs for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "Users manage own push subscriptions" on public.push_subscriptions;
+create policy "Users manage own push subscriptions"
+  on public.push_subscriptions for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 revoke update on public.messages from authenticated;
 grant update (text, is_edited, edited_at) on public.messages to authenticated;
