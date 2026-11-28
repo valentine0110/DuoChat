@@ -1,5 +1,5 @@
 # DuoChat
-
+# This project is a reminder of a bad memory, an event I wish I could forget but can't. The only thing I learned from that experience is that "Only foolish people fall in love, and I was one of them."  
 A lightweight, private 1-on-1 messaging web app (PWA) built with **React 18**, **TypeScript**, **Tailwind CSS**, **Vite**, and **Supabase** (Auth, Postgres, Realtime, Private Storage, and Edge Functions), ready to deploy on **Cloudflare Pages**.
 
 ---
