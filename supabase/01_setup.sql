@@ -1197,13 +1197,7 @@ values
     array['image/jpeg', 'image/png', 'image/gif', 'image/webp']),
   ('chat-voice', 'chat-voice', false, 10485760,
     array['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav']),
-  ('chat-files', 'chat-files', false, 26214400,
-    array[
-      'application/pdf', 'text/plain', 'text/csv',
-      'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      'video/mp4', 'video/webm', 'video/quicktime', 'image/gif'
-    ]),
+  ('chat-files', 'chat-files', false, 26214400, null),
   ('profile-avatars', 'profile-avatars', false, 5242880,
     array['image/jpeg', 'image/png', 'image/webp'])
 on conflict (id) do update

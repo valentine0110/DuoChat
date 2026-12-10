@@ -5,8 +5,18 @@ export const ALLOWED_FILE_TYPES = [
   'application/pdf', 'text/plain', 'text/csv',
   'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'video/mp4', 'video/webm', 'video/quicktime', 'image/gif'
+  'video/mp4', 'video/webm', 'video/quicktime', 'image/gif',
 ];
+
+const BLOCKED_ATTACHMENT_EXT_RE = /\.(exe|msi|bat|cmd|com|scr|pif|vbs|vbe|wsf|wsh|ps1|psm1|dll|sys|drv|cpl|hta|reg|jar|apk|ipa|dmg|pkg|deb|rpm|appimage)$/i;
+const BLOCKED_ATTACHMENT_MIMES = new Set([
+  'application/x-msdownload',
+  'application/x-executable',
+  'application/x-dosexec',
+  'application/x-msdos-program',
+  'application/x-ms-installer',
+]);
+const TEXT_ATTACHMENT_EXT_RE = /\.(py|pyw|cpp|cc|cxx|c|h|hpp|hh|html?|css|scss|sass|less|js|mjs|cjs|ts|tsx|jsx|json|jsonc|md|markdown|txt|text|csv|tsv|xml|yaml|yml|toml|ini|conf|cfg|env|sql|sh|bash|zsh|fish|rs|go|java|kt|kts|swift|rb|php|r|lua|pl|pm|scala|dart|vue|svelte|astro|dockerfile|makefile|gitignore|log)$/i;
 
 const MAX_DIMENSION = 1600;
 const RECOMPRESS_ABOVE_BYTES = 1024 * 1024;
@@ -336,7 +346,39 @@ export function validateImage(file: File): string | null {
 }
 
 export function validateAttachment(file: File): string | null {
-  if (!ALLOWED_FILE_TYPES.includes(file.type)) return 'Send a PDF, document, presentation, GIF, or small video.';
+  const mime = file.type.split(';')[0].trim().toLowerCase();
+  if (BLOCKED_ATTACHMENT_EXT_RE.test(file.name) || BLOCKED_ATTACHMENT_MIMES.has(mime)) {
+    return 'Executable or installer files cannot be sent directly.';
+  }
   if (file.size > MAX_FILE_BYTES) return 'File is too large (max 25 MB).';
   return null;
 }
+
+/**
+ * Picks a safe Supabase Storage Content-Type for attachments: maps code/HTML/SVG files to text/plain
+ * so active markup never executes inline in Storage and works cleanly even with text-only bucket policies.
+ */
+export function attachmentContentType(file: File): string {
+  const mime = file.type.split(';')[0].trim().toLowerCase();
+  if (mime === 'text/csv' || /\.csv$/i.test(file.name)) return 'text/csv';
+  if (
+    TEXT_ATTACHMENT_EXT_RE.test(file.name) ||
+    mime === 'text/html' ||
+    mime === 'application/xhtml+xml' ||
+    mime === 'image/svg+xml' ||
+    mime.startsWith('text/')
+  ) {
+    return 'text/plain';
+  }
+  if (mime === 'image/gif' || mime.startsWith('video/') || ALLOWED_FILE_TYPES.includes(mime)) {
+    return mime;
+  }
+  return mime || 'application/octet-stream';
+}
+
+/** True when a chat-files attachment should trigger download with its original filename instead of inline playback. */
+export function shouldDownloadAttachment(fileType: string | null | undefined): boolean {
+  const mime = (fileType ?? '').split(';')[0].trim().toLowerCase();
+  return mime !== 'image/gif' && !mime.startsWith('video/');
+}
+

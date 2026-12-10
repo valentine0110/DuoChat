@@ -26,7 +26,7 @@ Because the primary goal is **ease of onboarding and zero external dependencies*
   - **View-once** photos deleted after viewing (with brief network recovery window).
   - **Voice messages** with live microphone level meter, 24-bar audio waveform scrubber, and single-shot expired signed-URL refresh.
   - Built-in **Emoji, Stickers, and GIF search** drawer (`gif-search` Edge Function proxy for Tenor/Giphy) + mobile keyboard (`beforeinput` / paste / drag-and-drop) support.
-  - File attachments up to 25 MB (PDF, docs, slides, video, GIF).
+  - File attachments up to 25 MB (code & markup like `.py`, `.cpp`, `.html`, `.css`, `.js`, `.json`, `.md`, plus PDF, docs, slides, archives, video, and GIF; executable binaries are blocked and text/HTML/SVG files upload cleanly as `text/plain` with forced download filenames).
 - **Presence, Push & Reliability:**
   - Global online presence, typing indicators, delivery/read receipts (`✓` sent, `✓✓` delivered, blue `✓✓` read), and privacy-controllable `last_seen_at`.
   - Background **Web Push** notifications via Service Worker (`public/sw.js`) and `send-push` Edge Function with deep-linking (`?chat=`) and per-chat mute support.

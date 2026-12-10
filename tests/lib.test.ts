@@ -3,8 +3,16 @@ import { beforeEach, describe, it } from 'node:test';
 import { friendlyAuthError, legacyUsernameEmail, readFunctionError, usernameEmail } from '../src/lib/auth';
 import { loadDraft, loadOutbox, saveDraft, saveOutbox } from '../src/lib/drafts';
 import { formatChatExport } from '../src/lib/exportChat';
-import { formatDuration, formatLastSeen, isEmojiOnly, previewOf } from '../src/lib/format';
-import { extensionFor, extensionForAudio, normalizeAudioMime, validateAttachment, validateImage } from '../src/lib/image';
+import { fileExtensionBadge, formatDuration, formatFileSize, formatLastSeen, isEmojiOnly, previewOf } from '../src/lib/format';
+import {
+  attachmentContentType,
+  extensionFor,
+  extensionForAudio,
+  normalizeAudioMime,
+  shouldDownloadAttachment,
+  validateAttachment,
+  validateImage,
+} from '../src/lib/image';
 import { escapeLike, isValidUsername, normalizeUsernameInput, sanitizeForOrFilter } from '../src/lib/query';
 import type { Message } from '../src/types/chat';
 
@@ -106,10 +114,17 @@ describe('format helpers', () => {
     assert.equal(formatDuration(-10), '0:00');
   });
 
-  it('formats last-seen timestamps and message previews', () => {
+  it('formats last-seen timestamps, file sizes, extension badges, and message previews', () => {
     assert.equal(formatLastSeen(null), 'Offline');
     assert.equal(formatLastSeen(new Date(Date.now() - 10_000).toISOString()), 'last seen just now');
     assert.equal(formatLastSeen(new Date(Date.now() - 5 * 60_000).toISOString()), 'last seen 5m ago');
+    assert.equal(formatFileSize(512), '512 B');
+    assert.equal(formatFileSize(2048), '2.0 KB');
+    assert.equal(formatFileSize(2 * 1024 * 1024), '2.0 MB');
+    assert.equal(fileExtensionBadge('main.py'), 'PY');
+    assert.equal(fileExtensionBadge('solver.cpp'), 'CPP');
+    assert.equal(fileExtensionBadge('index.html'), 'HTML');
+    assert.equal(fileExtensionBadge('README'), 'File');
     assert.equal(previewOf(makeMessage({ is_view_once: true, viewed_at: null })), '📷 View-once photo');
     assert.equal(previewOf(makeMessage({ audio_path: 'c1/a.webm', text: '' })), '🎙️ Voice message');
     assert.equal(previewOf(makeMessage({ audio_path: 'c1/a.webm', text: 'Note' })), '🎙️ Note');
@@ -126,14 +141,37 @@ describe('image and media validators', () => {
     assert.equal(extensionFor('image/webp'), 'webp');
   });
 
-  it('validates image and attachment file types cleanly', () => {
+  it('validates image and arbitrary safe code/doc attachments cleanly', () => {
     const okImg = new File([new Uint8Array([1, 2, 3])], 'pic.png', { type: 'image/png' });
-    const badImg = new File([new Uint8Array([1, 2, 3])], 'doc.exe', { type: 'application/x-msdownload' });
+    const exeFile = new File([new Uint8Array([1, 2, 3])], 'doc.exe', { type: 'application/x-msdownload' });
+    const batFile = new File([new Uint8Array([1, 2, 3])], 'run.bat', { type: 'text/plain' });
+    const pyFile = new File(['print(1)'], 'main.py', { type: '' });
+    const cppFile = new File(['int main(){}'], 'main.cpp', { type: 'text/x-c++src' });
+    const htmlFile = new File(['<h1>hi</h1>'], 'index.html', { type: 'text/html' });
+    const cssFile = new File(['body{}'], 'style.css', { type: 'text/css' });
+    const zipFile = new File([new Uint8Array([80, 75])], 'bundle.zip', { type: 'application/zip' });
     const okPdf = new File([new Uint8Array([1, 2, 3])], 'spec.pdf', { type: 'application/pdf' });
+
     assert.equal(validateImage(okImg), null);
-    assert.match(validateImage(badImg) ?? '', /Only JPEG, PNG, GIF or WebP/);
+    assert.match(validateImage(exeFile) ?? '', /Only JPEG, PNG, GIF or WebP/);
     assert.equal(validateAttachment(okPdf), null);
-    assert.match(validateAttachment(badImg) ?? '', /PDF, document, presentation, GIF/);
+    assert.equal(validateAttachment(pyFile), null);
+    assert.equal(validateAttachment(cppFile), null);
+    assert.equal(validateAttachment(htmlFile), null);
+    assert.equal(validateAttachment(cssFile), null);
+    assert.equal(validateAttachment(zipFile), null);
+    assert.match(validateAttachment(exeFile) ?? '', /Executable or installer files/);
+    assert.match(validateAttachment(batFile) ?? '', /Executable or installer files/);
+
+    assert.equal(attachmentContentType(pyFile), 'text/plain');
+    assert.equal(attachmentContentType(cppFile), 'text/plain');
+    assert.equal(attachmentContentType(htmlFile), 'text/plain');
+    assert.equal(attachmentContentType(cssFile), 'text/plain');
+    assert.equal(attachmentContentType(zipFile), 'application/zip');
+    assert.equal(shouldDownloadAttachment('text/plain'), true);
+    assert.equal(shouldDownloadAttachment('text/html'), true);
+    assert.equal(shouldDownloadAttachment('image/gif'), false);
+    assert.equal(shouldDownloadAttachment('video/mp4'), false);
   });
 });
 

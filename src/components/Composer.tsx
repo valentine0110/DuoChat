@@ -4,9 +4,8 @@ import StickerDrawer from './StickerDrawer';
 import VoicePlayer from './VoicePlayer';
 import { useVoiceRecorder, type VoiceRecordingResult } from '../hooks/useVoiceRecorder';
 import { loadDraft, saveDraft } from '../lib/drafts';
-import { formatDuration, previewOf } from '../lib/format';
+import { formatDuration, formatFileSize, previewOf } from '../lib/format';
 import {
-  ALLOWED_FILE_TYPES,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
   findImageFileInDataTransfer,
@@ -347,10 +346,16 @@ export default function Composer({
       if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
     };
     const onDrop = (e: DragEvent) => {
-      const file = findImageFileInDataTransfer(e.dataTransfer);
-      if (file) {
+      const imgFile = findImageFileInDataTransfer(e.dataTransfer);
+      if (imgFile) {
         e.preventDefault();
-        void attach(file);
+        void attach(imgFile);
+        return;
+      }
+      const otherFile = e.dataTransfer?.files?.[0];
+      if (otherFile) {
+        e.preventDefault();
+        attachFile(otherFile);
       }
     };
     window.addEventListener('paste', onPaste);
@@ -361,7 +366,7 @@ export default function Composer({
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('drop', onDrop);
     };
-  }, [attach]);
+  }, [attach, attachFile]);
 
   // Attach native beforeinput directly because React 18's synthetic onBeforeInput skips InputEvent.dataTransfer
   useEffect(() => {
@@ -563,7 +568,7 @@ export default function Composer({
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-ink truncate">{attachment.file.name}</p>
             <p className="text-[11px] text-muted">
-              {(attachment.file.size / 1024 / 1024).toFixed(1)} MB · caption is optional
+              {formatFileSize(attachment.file.size)} · caption is optional
             </p>
           </div>
           <button
@@ -604,7 +609,6 @@ export default function Composer({
       <input
         ref={attachmentRef}
         type="file"
-        accept={ALLOWED_FILE_TYPES.join(',')}
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) attachFile(file);

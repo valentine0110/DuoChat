@@ -89,4 +89,19 @@ export function formatLastSeen(iso: string | null | undefined): string {
   return `last seen ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
 }
 
+/** Formats attachment byte counts cleanly in B, KB, or MB. */
+export function formatFileSize(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
 
+/** Extracts a short uppercase extension badge (e.g. PY, CPP, HTML, CSS) for file attachments. */
+export function fileExtensionBadge(name: string | null | undefined): string {
+  const clean = name?.trim() ?? '';
+  const dot = clean.lastIndexOf('.');
+  if (dot <= 0 || dot === clean.length - 1) return 'File';
+  const ext = clean.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return ext ? ext.slice(0, 6) : 'File';
+}

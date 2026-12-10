@@ -30,7 +30,7 @@ import { useConversation } from '../hooks/useConversation';
 import { useOnline } from '../hooks/useOnline';
 import { formatChatExport, triggerTextDownload } from '../lib/exportChat';
 import { GROUP_GAP_MS, dayLabel, formatLastSeen, isSameDay, previewOf, timestampOf } from '../lib/format';
-import { extensionFor, extensionForAudio, normalizeAudioMime } from '../lib/image';
+import { attachmentContentType, extensionFor, extensionForAudio, normalizeAudioMime } from '../lib/image';
 import { supabase } from '../lib/supabase';
 import type { ChatPrefPatch } from '../hooks/useChatList';
 import type { ChatSummary, Conversation, Message, Profile } from '../types/chat';
@@ -327,9 +327,12 @@ export default function ChatScreen({
         const blob = await res.blob();
         const cleanName = (msg.file_name || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_');
         filePath = `${target.id}/${crypto.randomUUID()}-${cleanName}`;
+        const safeContentType = attachmentContentType(
+          new File([blob], cleanName, { type: msg.file_type || blob.type || '' })
+        );
         const { error } = await supabase.storage
           .from('chat-files')
-          .upload(filePath, blob, { contentType: msg.file_type || blob.type || 'application/octet-stream' });
+          .upload(filePath, blob, { contentType: safeContentType });
         if (error) throw error;
       }
 

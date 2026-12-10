@@ -23,7 +23,7 @@ import {
 import Linkified from './Linkified';
 import EmojiPicker from './EmojiPicker';
 import VoicePlayer from './VoicePlayer';
-import { formatTime, isEmojiOnly } from '../lib/format';
+import { fileExtensionBadge, formatFileSize, formatTime, isEmojiOnly } from '../lib/format';
 import type { Message } from '../types/chat';
 
 export const QUICK_EMOJIS = ['❤️', '😂', '👍', '🔥', '😮', '😢', '🙏', '🎉'];
@@ -304,8 +304,8 @@ export default function MessageBubble(p: Props) {
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium truncate">{msg.file_name || 'Attachment'}</span>
                     <span className={`block text-[11px] ${isOwn ? 'text-white/80' : 'text-muted'}`}>
-                      {msg.file_type?.startsWith('video/') ? 'Video' : 'File'}
-                      {msg.file_size ? ` · ${(msg.file_size / 1024 / 1024).toFixed(1)} MB` : ''}
+                      {msg.file_type?.startsWith('video/') ? 'Video' : fileExtensionBadge(msg.file_name)}
+                      {msg.file_size != null ? ` · ${formatFileSize(msg.file_size)}` : ''}
                     </span>
                   </span>
                   <Download className="w-4 h-4 shrink-0" />

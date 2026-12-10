@@ -159,6 +159,7 @@ function Harness() {
                 text: outgoing.text,
                 fileName: outgoing.file?.name ?? null,
                 fileType: outgoing.file?.type ?? null,
+                attachmentName: outgoing.attachment?.name ?? null,
                 voiceType: outgoing.voice?.file.type ?? null,
               };
               (window as unknown as { __sent: unknown[] }).__sent.push(record);
@@ -175,8 +176,11 @@ function Harness() {
                   audio_url: outgoing.voice ? URL.createObjectURL(outgoing.voice.file) : null,
                   audio_path: outgoing.voice ? 'mock/voice.webm' : null,
                   audio_duration_ms: outgoing.voice?.durationMs ?? null,
-                  file_url: null,
-                  file_path: null,
+                  file_url: outgoing.attachment ? URL.createObjectURL(outgoing.attachment) : null,
+                  file_path: outgoing.attachment ? 'mock/' + outgoing.attachment.name : null,
+                  file_name: outgoing.attachment?.name ?? null,
+                  file_type: outgoing.attachment?.type ?? null,
+                  file_size: outgoing.attachment?.size ?? null,
                   reply_to_id: null,
                   reply_to_text: null,
                   reply_to_sender: null,
@@ -453,6 +457,18 @@ try {
   await page.click('button[aria-label="Send"]');
   await page.waitForFunction(() => window.__sent.length === 3);
 
+  // Code / arbitrary file attachment (.py, .cpp, .html, .css, etc.)
+  await page.locator('input[type="file"]:not([accept])').setInputFiles({
+    name: 'main.py',
+    mimeType: 'text/x-python',
+    buffer: Buffer.from('print("hello from duochat")\n'),
+  });
+  await page.waitForSelector('text=main.py');
+  await page.click('button[aria-label="Send"]');
+  await page.waitForFunction(() => window.__sent.length === 4);
+  const pySent = await page.evaluate(() => window.__sent[3]);
+  assert(pySent.attachmentName === 'main.py', `Expected main.py attachment, got ${JSON.stringify(pySent)}`);
+
   // ChatSearchBar full-history server search mock
   await page.evaluate(() => window.__openSearch());
   await page.fill('input[aria-label="Search in chat"]', 'Older');
@@ -470,8 +486,9 @@ try {
   await page.waitForSelector('text=last seen 2m ago');
   await page.click('button:has-text("Media (2)")');
   await page.waitForSelector('[role="dialog"] img');
-  await page.click('button:has-text("Files (1)")');
+  await page.click('button:has-text("Files (2)")');
   await page.waitForSelector('text=Voice message');
+  await page.waitForSelector('text=main.py');
   await page.click('button[aria-label="Close profile"]');
 
   // HomeScreen Draft preview, Online dot, Archive/Mute prefs & Remove chat

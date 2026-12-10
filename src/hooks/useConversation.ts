@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { loadOutbox, saveOutbox, type PersistedOutboxItem } from '../lib/drafts';
 import { previewOf, timestampOf } from '../lib/format';
-import { extensionFor, extensionForAudio, normalizeAudioMime } from '../lib/image';
+import {
+  attachmentContentType,
+  extensionFor,
+  extensionForAudio,
+  normalizeAudioMime,
+  shouldDownloadAttachment,
+} from '../lib/image';
 import { getSignedUrl, invalidateSignedUrl } from '../lib/storage';
 import { supabase } from '../lib/supabase';
 import type { Conversation, Message, Profile, ReactionMap } from '../types/chat';
@@ -72,15 +78,20 @@ async function removeVoice(paths: (string | null | undefined)[]) {
   if (clean.length) await supabase.storage.from(VOICE_BUCKET).remove(clean);
 }
 
-async function signedUrl(bucket: string, path: string | null | undefined): Promise<string | null> {
-  return getSignedUrl(bucket, path, 3600);
+async function signedUrl(
+  bucket: string,
+  path: string | null | undefined,
+  download?: string | boolean
+): Promise<string | null> {
+  return getSignedUrl(bucket, path, 3600, download);
 }
 
 async function hydrateMedia(msg: Message): Promise<Message> {
+  const dlFile = shouldDownloadAttachment(msg.file_type) ? msg.file_name || true : undefined;
   const [imageUrl, audioUrl, fileUrl] = await Promise.all([
     signedUrl(IMAGE_BUCKET, msg.image_path),
     signedUrl(VOICE_BUCKET, msg.audio_path),
-    signedUrl(FILE_BUCKET, msg.file_path),
+    signedUrl(FILE_BUCKET, msg.file_path, dlFile),
   ]);
   return {
     ...msg,
@@ -539,13 +550,15 @@ export function useConversation(conversation: Conversation, me: Profile, cleared
         }
         if (entry.attachment && !entry.uploadedAttachment) {
           const path = `${convId}/${crypto.randomUUID()}-${entry.attachment.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          const uploadMime = attachmentContentType(entry.attachment);
           const { error: uploadErr } = await sb.storage.from(FILE_BUCKET).upload(path, entry.attachment, {
-            contentType: entry.attachment.type || 'application/octet-stream',
+            contentType: uploadMime,
             cacheControl: '31536000',
             upsert: false,
           });
           if (uploadErr) throw new Error(`File upload failed: ${uploadErr.message}`);
-          entry.uploadedAttachment = { path, url: (await signedUrl(FILE_BUCKET, path)) ?? '' };
+          const dlFile = shouldDownloadAttachment(entry.attachment.type) ? entry.attachment.name : undefined;
+          entry.uploadedAttachment = { path, url: (await signedUrl(FILE_BUCKET, path, dlFile)) ?? '' };
         }
 
         const { data, error: insertErr } = await sb
@@ -564,7 +577,7 @@ export function useConversation(conversation: Conversation, me: Profile, cleared
             file_url: null,
             file_path: entry.uploadedAttachment?.path ?? null,
             file_name: entry.attachment?.name ?? null,
-            file_type: entry.attachment?.type ?? null,
+            file_type: entry.attachment ? entry.attachment.type || attachmentContentType(entry.attachment) : null,
             file_size: entry.attachment?.size ?? null,
             reactions: {},
             is_edited: false,
